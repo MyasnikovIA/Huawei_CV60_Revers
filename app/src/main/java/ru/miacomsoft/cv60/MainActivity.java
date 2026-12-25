@@ -74,6 +74,7 @@ public final class MainActivity extends Activity
     private static final int REQUEST_LOCATION = 7101;
     private static final int REQUEST_AUDIO = 7102;
     private static final int REQUEST_NOTIFICATIONS = 7103;
+    private static final int REQUEST_ACTIVITY_RECOGNITION = 7104;
     private static final String[] LIVE_LABELS = {
             "Поток 1280 x 640",
             "Поток 1920 x 960"
@@ -102,6 +103,7 @@ public final class MainActivity extends Activity
     private boolean locationPermissionRequested;
     private boolean audioPermissionRequested;
     private boolean notificationPermissionRequested;
+    private boolean activityRecognitionRequested;
     private int serverPort = -1;
     private int liveWidth;
     private int liveHeight;
@@ -150,6 +152,7 @@ public final class MainActivity extends Activity
         requestLocationPermissionIfNeeded();
         requestAudioPermissionIfNeeded();
         requestNotificationPermissionIfNeeded();
+        requestActivityRecognitionPermissionIfNeeded();
         refreshUi();
     }
 
@@ -636,6 +639,19 @@ public final class MainActivity extends Activity
             requestPermissions(new String[]{
                     "android.permission.POST_NOTIFICATIONS"
             }, REQUEST_NOTIFICATIONS);
+        }
+    }
+
+    private void requestActivityRecognitionPermissionIfNeeded() {
+        if (activityRecognitionRequested || Build.VERSION.SDK_INT < 29) {
+            return;
+        }
+        if (checkSelfPermission("android.permission.ACTIVITY_RECOGNITION")
+                != PackageManager.PERMISSION_GRANTED) {
+            activityRecognitionRequested = true;
+            requestPermissions(new String[]{
+                    "android.permission.ACTIVITY_RECOGNITION"
+            }, REQUEST_ACTIVITY_RECOGNITION);
         }
     }
 

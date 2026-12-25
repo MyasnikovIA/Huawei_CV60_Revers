@@ -70,7 +70,9 @@
             syncInfoVisibility();
         });
         els.refreshButton.addEventListener('click', function () {
-            reloadPreservingView();
+            if (!state.busy) {
+                reloadPreservingView();
+            }
         });
         els.editToggle.addEventListener('click', function () {
             setEditMode(!state.editMode);
@@ -174,9 +176,6 @@
     }
 
     async function reloadPreservingView() {
-        if (state.busy) {
-            return;
-        }
         var yaw;
         var pitch;
         var hfov;

@@ -193,7 +193,11 @@ public final class SettingsActivity extends android.app.Activity {
         editor.putInt(AppSettings.KEY_TELEMETRY_PORT, telemetryPort);
         editor.putString(AppSettings.KEY_COMMAND_URL, commandUrl);
         editor.apply();
-        toast("Настройки сохранены. Перезапустите камеру.");
+        // Settings are read when a CameraSession is created.  Stop the current
+        // foreground session so the returning MainActivity creates a fresh one
+        // with the new values (including the external server and tour settings).
+        CameraRuntime.get(this).stop(true);
+        toast("Настройки сохранены. Камера перезапускается.");
         setResult(RESULT_OK);
         finish();
     }

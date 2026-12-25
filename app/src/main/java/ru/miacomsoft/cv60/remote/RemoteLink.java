@@ -50,7 +50,6 @@ public final class RemoteLink implements AacAudioCapture.Sink {
     private static final int CONNECT_TIMEOUT_MS = 5000;
     private static final long RECONNECT_DELAY_MS = 2000;
 
-    private final Context context;
     private final AppSettings settings;
     private final File mediaDirectory;
     private final CameraSession session;
@@ -75,16 +74,14 @@ public final class RemoteLink implements AacAudioCapture.Sink {
     private File lastRecordingStartFile;
     private int recordStopSeq;
     private File lastRecordingStopFile;
-    private long lastVideoTimestamp;
 
     public RemoteLink(Context context, AppSettings settings, File mediaDirectory,
                       CameraSession session) {
-        this.context = context.getApplicationContext();
         this.settings = settings;
         this.mediaDirectory = mediaDirectory;
         this.session = session;
         this.deviceName = settings.deviceName;
-        this.audioCapture = new AacAudioCapture(this.context, this);
+        this.audioCapture = new AacAudioCapture(context, this);
     }
 
     public void start() {

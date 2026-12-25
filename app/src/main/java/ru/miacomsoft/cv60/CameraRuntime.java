@@ -172,10 +172,6 @@ public final class CameraRuntime {
         return recordingFile;
     }
 
-    public File getLastPhotoOrNull() {
-        return null;
-    }
-
     public File getMediaDirectory() {
         return mediaDirectory;
     }
