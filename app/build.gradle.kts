@@ -10,11 +10,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "ru.miacomsoft.myapplication"
+        applicationId = "ru.miacomsoft.parorama"
         minSdk = 23
         targetSdk = 28
-        versionCode = 200000
-        versionName = "2.0.0-java"
+        versionCode = 210000
+        versionName = "2.1.0-java"
     }
 
     signingConfigs {

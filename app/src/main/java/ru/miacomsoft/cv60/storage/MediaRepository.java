@@ -10,11 +10,13 @@ import java.util.Locale;
 /**
  * Local repository for captured photos and videos.
  *
- * <p>Files are stored in the app-specific external directory, which works on
- * Android 4.4+ without requesting storage permissions:</p>
+ * <p>By default files are stored in the shared DCIM/Huawei360 folder.  A SAF
+ * tree can be used for any other location (microSD, USB drive), in which case
+ * the repository works in the app-private staging folder and {@link SafExporter}
+ * mirrors finished files to the selected tree.</p>
  *
  * <pre>
- * Android/data/ru.miacomsoft.myapplication/files/HuaweiCV60/
+ * Android/data/ru.miacomsoft.parorama/files/HuaweiCV60/
  * </pre>
  *
  * The directory is also exposed by the built-in HTTP file browser.
@@ -30,6 +32,14 @@ public final class MediaRepository {
             base = context.getFilesDir();
         }
         this.mediaDirectory = new File(base, DIRECTORY_NAME);
+        if (!mediaDirectory.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            mediaDirectory.mkdirs();
+        }
+    }
+
+    public MediaRepository(File mediaDirectory) {
+        this.mediaDirectory = mediaDirectory;
         if (!mediaDirectory.exists()) {
             //noinspection ResultOfMethodCallIgnored
             mediaDirectory.mkdirs();

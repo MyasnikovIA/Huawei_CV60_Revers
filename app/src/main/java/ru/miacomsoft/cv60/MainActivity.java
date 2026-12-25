@@ -75,6 +75,7 @@ public final class MainActivity extends Activity
     private static final int REQUEST_AUDIO = 7102;
     private static final int REQUEST_NOTIFICATIONS = 7103;
     private static final int REQUEST_ACTIVITY_RECOGNITION = 7104;
+    private static final int REQUEST_STORAGE = 7105;
     private static final String[] LIVE_LABELS = {
             "Поток 1280 x 640",
             "Поток 1920 x 960"
@@ -104,6 +105,7 @@ public final class MainActivity extends Activity
     private boolean audioPermissionRequested;
     private boolean notificationPermissionRequested;
     private boolean activityRecognitionRequested;
+    private boolean storagePermissionRequested;
     private int serverPort = -1;
     private int liveWidth;
     private int liveHeight;
@@ -153,6 +155,7 @@ public final class MainActivity extends Activity
         requestAudioPermissionIfNeeded();
         requestNotificationPermissionIfNeeded();
         requestActivityRecognitionPermissionIfNeeded();
+        requestStoragePermissionIfNeeded();
         refreshUi();
     }
 
@@ -655,6 +658,28 @@ public final class MainActivity extends Activity
         }
     }
 
+    private void requestStoragePermissionIfNeeded() {
+        if (storagePermissionRequested) {
+            return;
+        }
+        AppSettings settings = AppSettings.load(this);
+        if (AppSettings.STORAGE_SAF.equals(settings.storageMode)
+                && !settings.storageUri.isEmpty()) {
+            return;
+        }
+        boolean write = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean read = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!write || !read) {
+            storagePermissionRequested = true;
+            requestPermissions(new String[]{
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+            }, REQUEST_STORAGE);
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
@@ -672,6 +697,14 @@ public final class MainActivity extends Activity
                 // Re-enter the foreground service so its type includes the
                 // microphone now that the permission is available.
                 runtime.startService();
+            }
+        } else if (requestCode == REQUEST_STORAGE) {
+            boolean write = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+            if (write && runtime != null && runtime.isSessionRunning()) {
+                // Restart the session so MediaRepository switches from its
+                // private fallback to the shared DCIM/Huawei360 folder.
+                runtime.stop(true);
             }
         }
     }

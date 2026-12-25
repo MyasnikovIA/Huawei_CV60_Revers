@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.DataOutputStream;
@@ -245,6 +246,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         JSONObject handshake = new JSONObject();
         handshake.put("protocol", "cv60-stream-v1");
         handshake.put("device", deviceName);
+        handshake.put("token", settings.deviceToken);
         handshake.put("video", "h264");
         handshake.put("audio", settings.audioEnabled ? "aac" : "none");
         handshake.put("audioCodec", settings.audioEnabled ? "aac-adts" : "none");
@@ -388,6 +390,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         connection.setReadTimeout(10000);
         connection.setRequestMethod("GET");
         connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("X-CV60-Token", settings.deviceToken);
         try {
             int code = connection.getResponseCode();
             if (code == 204 || code < 200 || code >= 300) {
@@ -602,6 +605,64 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             result.put("serverPort", session.getServerPort());
             return result;
         }
+        if (normalized.equals("verify_password") || normalized.equals("auth")) {
+            JSONObject result = new JSONObject();
+            String expected = AppSettings.sha256Hex(settings.devicePassword);
+            String attempt = params.optString("passwordHash",
+                    params.optString("password", ""));
+            result.put("match", expected.equalsIgnoreCase(attempt));
+            result.put("networkControl", settings.networkControl);
+            return result;
+        }
+        if (normalized.equals("list_files") || normalized.equals("files")) {
+            JSONObject result = new JSONObject();
+            JSONArray array = new JSONArray();
+            File[] files = mediaDirectory.listFiles();
+            if (files != null) {
+                java.util.Arrays.sort(files,
+                        (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+                for (File file : files) {
+                    if (!file.isFile() || file.getName().startsWith(".")) {
+                        continue;
+                    }
+                    String name = file.getName();
+                    String lower = name.toLowerCase(Locale.US);
+                    JSONObject item = new JSONObject();
+                    item.put("name", name);
+                    item.put("size", file.length());
+                    item.put("modified", file.lastModified());
+                    item.put("type", lower.endsWith(".json") ? "json"
+                            : (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ? "photo"
+                            : (lower.endsWith(".mp4") || lower.endsWith(".h264")) ? "video"
+                            : "file");
+                    array.put(item);
+                }
+            }
+            result.put("files", array);
+            return result;
+        }
+        if (normalized.equals("send_file") || normalized.equals("download_file")) {
+            String name = params.optString("file", "");
+            if (name.isEmpty() || name.contains("/") || name.contains("\\")
+                    || name.contains("..")) {
+                throw new IOException("Некорректное имя файла");
+            }
+            File file = new File(mediaDirectory, name);
+            if (!file.isFile()) {
+                throw new IOException("Файл не найден");
+            }
+            String lower = name.toLowerCase(Locale.US);
+            String kind = lower.endsWith(".json") ? "json"
+                    : (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ? "photo"
+                    : (lower.endsWith(".mp4") || lower.endsWith(".h264")) ? "video"
+                    : "file";
+            uploadFile(baseCommandBase(), kind, file);
+            JSONObject result = new JSONObject();
+            result.put("file", name);
+            result.put("kind", kind);
+            result.put("uploaded", true);
+            return result;
+        }
         throw new IOException("Неизвестная команда: " + type);
     }
 
@@ -723,6 +784,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         connection.setRequestMethod("POST");
         connection.setDoOutput(true);
         connection.setRequestProperty("Content-Type", "application/octet-stream");
+        connection.setRequestProperty("X-CV60-Token", settings.deviceToken);
         connection.setRequestProperty("Content-Length", String.valueOf(file.length()));
         connection.setFixedLengthStreamingMode(file.length());
         try {
@@ -753,6 +815,7 @@ public final class RemoteLink implements AacAudioCapture.Sink {
         connection.setRequestMethod("POST");
         connection.setDoOutput(true);
         connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        connection.setRequestProperty("X-CV60-Token", settings.deviceToken);
         connection.setFixedLengthStreamingMode(data.length);
         try {
             try (OutputStream output = connection.getOutputStream()) {

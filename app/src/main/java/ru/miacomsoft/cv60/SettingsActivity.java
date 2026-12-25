@@ -1,7 +1,13 @@
 package ru.miacomsoft.cv60;
 
+import android.Manifest;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -25,7 +31,9 @@ public final class SettingsActivity extends android.app.Activity {
     private CheckBox autostartCheck;
     private CheckBox localServerCheck;
     private CheckBox remoteClientCheck;
+    private CheckBox networkControlCheck;
     private EditText deviceNameEdit;
+    private EditText devicePasswordEdit;
     private EditText stepLengthEdit;
     private EditText videoHostEdit;
     private EditText videoPortEdit;
@@ -33,12 +41,21 @@ public final class SettingsActivity extends android.app.Activity {
     private EditText telemetryPortEdit;
     private EditText commandUrlEdit;
     private EditText yawOffsetEdit;
+    private TextView storageTargetView;
+    private String pendingStorageMode;
+    private String pendingStoragePath;
+    private String pendingStorageUri;
+    private static final int REQUEST_STORAGE_PERMISSION = 7105;
+    private static final int REQUEST_STORAGE_TREE = 7106;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setTitle("Настройки CV60");
         AppSettings settings = AppSettings.load(this);
+        pendingStorageMode = settings.storageMode;
+        pendingStoragePath = settings.storagePath;
+        pendingStorageUri = settings.storageUri;
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
@@ -55,9 +72,27 @@ public final class SettingsActivity extends android.app.Activity {
                 "Для звука потребуется разрешение микрофона. Водяной знак применяется "
                         + "после перезапуска камеры.");
 
+        addTitle(content, "Хранение");
+        storageTargetView = addText(content, "");
+        Button chooseStorage = addButton(content,
+                "Выбрать папку (включая microSD и USB-накопители)");
+        chooseStorage.setOnClickListener(v -> chooseStorageFolder());
+        Button grantStorage = addButton(content, "Разрешить доступ к памяти");
+        grantStorage.setOnClickListener(v -> requestStoragePermission());
+        Button resetStorage = addButton(content, "Вернуть DCIM/Huawei360");
+        resetStorage.setOnClickListener(v -> resetStorageTarget());
+        addHint(content,
+                "По умолчанию файлы сохраняются в DCIM/Huawei360. Для другой папки "
+                        + "открывается системный выбор каталога; файлы копируются в него "
+                        + "автоматически. Для microSD/USB используйте именно выбор папки.");
+
         addTitle(content, "Положение и тур");
         deviceNameEdit = addEdit(content, "Уникальное имя устройства",
                 settings.deviceName, InputType.TYPE_CLASS_TEXT);
+        devicePasswordEdit = addEdit(content,
+                "Пароль устройства (для подключения через сервер)",
+                settings.devicePassword, InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         stepLengthEdit = addEdit(content, "Длина шага, метров (0.2–1.5)",
                 String.format(Locale.US, "%.2f", settings.stepLengthMeters),
                 InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -77,6 +112,15 @@ public final class SettingsActivity extends android.app.Activity {
         remoteClientCheck = addCheck(content,
                 "Клиент внешнего сервера (видео/звук + телеметрия + команды)",
                 settings.remoteClientEnabled);
+        networkControlCheck = addCheck(content,
+                "Разрешить удалённое управление устройством через сеть",
+                settings.networkControl);
+        Button adbSettings = addButton(content, "Открыть системные настройки отладки");
+        adbSettings.setOnClickListener(v -> openRemoteControlSettings());
+        addHint(content,
+                "Для удалённого управления через ADB/scrcpy включите «Отладка по Wi‑Fi» "
+                        + "(или USB-отладку) в системных настройках. Пароль устройства "
+                        + "используется при подключении клиента к камере через сервер.");
 
         addTitle(content, "Внешний сервер");
         videoHostEdit = addEdit(content, "Видео/звук: адрес сервера",
@@ -107,10 +151,16 @@ public final class SettingsActivity extends android.app.Activity {
 
         setContentView(scroll);
         populate(settings);
+        networkControlCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (isChecked) {
+                openRemoteControlSettings();
+            }
+        });
     }
 
     private void populate(AppSettings settings) {
         deviceNameEdit.setText(settings.deviceName);
+        devicePasswordEdit.setText(settings.devicePassword);
         stepLengthEdit.setText(String.format(Locale.US, "%.2f", settings.stepLengthMeters));
         videoHostEdit.setText(settings.videoHost);
         videoPortEdit.setText(String.valueOf(settings.videoPort));
@@ -118,6 +168,7 @@ public final class SettingsActivity extends android.app.Activity {
         telemetryPortEdit.setText(String.valueOf(settings.telemetryPort));
         commandUrlEdit.setText(settings.commandBaseUrl);
         yawOffsetEdit.setText(String.format(Locale.US, "%.2f", settings.panoramaYawOffsetDeg));
+        updateStorageTarget();
     }
 
     private void saveSettings() {
@@ -166,6 +217,11 @@ public final class SettingsActivity extends android.app.Activity {
         String videoHost = videoHostEdit.getText().toString().trim();
         String telemetryHost = telemetryHostEdit.getText().toString().trim();
         String commandUrl = commandUrlEdit.getText().toString().trim();
+        String password = devicePasswordEdit.getText().toString();
+        if (password.trim().isEmpty()) {
+            toast("Пароль устройства не может быть пустым");
+            return;
+        }
         boolean remote = remoteClientCheck.isChecked();
         if (remote && (videoHost.isEmpty() || telemetryHost.isEmpty())) {
             toast("Для клиента сервера укажите адреса видео/звука и телеметрии");
@@ -192,6 +248,13 @@ public final class SettingsActivity extends android.app.Activity {
         editor.putString(AppSettings.KEY_TELEMETRY_HOST, telemetryHost);
         editor.putInt(AppSettings.KEY_TELEMETRY_PORT, telemetryPort);
         editor.putString(AppSettings.KEY_COMMAND_URL, commandUrl);
+        editor.putString(AppSettings.KEY_DEVICE_PASSWORD, password);
+        editor.putBoolean(AppSettings.KEY_NETWORK_CONTROL, networkControlCheck.isChecked());
+        editor.putString(AppSettings.KEY_STORAGE_MODE,
+                pendingStorageMode == null ? AppSettings.STORAGE_DIRECT : pendingStorageMode);
+        editor.putString(AppSettings.KEY_STORAGE_PATH, pendingStoragePath);
+        editor.putString(AppSettings.KEY_STORAGE_URI,
+                pendingStorageUri == null ? "" : pendingStorageUri);
         editor.apply();
         // Settings are read when a CameraSession is created.  Stop the current
         // foreground session so the returning MainActivity creates a fresh one
@@ -212,6 +275,145 @@ public final class SettingsActivity extends android.app.Activity {
         }
         toast(name + " должен быть числом 1–65535");
         return -1;
+    }
+
+    private void chooseStorageFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQUEST_STORAGE_TREE);
+        } catch (RuntimeException e) {
+            toast("Системный выбор папки недоступен: " + e.getMessage());
+        }
+    }
+
+    private void requestStoragePermission() {
+        boolean write = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean read = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        if (write && read) {
+            toast("Доступ к памяти уже разрешён");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            requestPermissions(new String[]{
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+            }, REQUEST_STORAGE_PERMISSION);
+        } else {
+            toast("Система разрешает доступ к памяти без запроса");
+        }
+    }
+
+    private void resetStorageTarget() {
+        pendingStorageMode = AppSettings.STORAGE_DIRECT;
+        pendingStoragePath = AppSettings.defaultStorageDirectory().getAbsolutePath();
+        pendingStorageUri = "";
+        updateStorageTarget();
+        toast("Выбран каталог DCIM/Huawei360. Сохраните настройки.");
+    }
+
+    private void updateStorageTarget() {
+        if (storageTargetView == null) {
+            return;
+        }
+        if (AppSettings.STORAGE_SAF.equals(pendingStorageMode)
+                && pendingStorageUri != null && !pendingStorageUri.isEmpty()) {
+            storageTargetView.setText("Папка (системный выбор): " + pendingStorageUri);
+        } else {
+            storageTargetView.setText("Папка: " + pendingStoragePath);
+        }
+    }
+
+    private void openRemoteControlSettings() {
+        Intent intent = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            intent = new Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS");
+        }
+        try {
+            if (intent != null) {
+                startActivity(intent);
+            } else {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            }
+        } catch (RuntimeException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+            } catch (RuntimeException ignored) {
+                toast("Откройте настройки разработчика вручную и включите отладку");
+                return;
+            }
+        }
+        toast("Включите отладку по Wi‑Fi (или USB) для удалённого управления");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_STORAGE_TREE || resultCode != RESULT_OK
+                || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        try {
+            int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if (flags == 0) {
+                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            }
+            getContentResolver().takePersistableUriPermission(uri, flags);
+        } catch (RuntimeException e) {
+            toast("Не удалось сохранить разрешение на папку: " + e.getMessage());
+        }
+        pendingStorageMode = AppSettings.STORAGE_SAF;
+        pendingStorageUri = uri.toString();
+        updateStorageTarget();
+        toast("Папка выбрана. Сохраните настройки.");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_STORAGE_PERMISSION) {
+            return;
+        }
+        boolean granted = false;
+        for (int result : grantResults) {
+            if (result == PackageManager.PERMISSION_GRANTED) {
+                granted = true;
+                break;
+            }
+        }
+        toast(granted
+                ? "Доступ к памяти разрешён"
+                : "Доступ не выдан; можно выбрать папку через системный проводник");
+    }
+
+    private Button addButton(LinearLayout parent, String text) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(15);
+        button.setAllCaps(false);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(6);
+        parent.addView(button, params);
+        return button;
+    }
+
+    private TextView addText(LinearLayout parent, String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(13);
+        view.setAlpha(0.9f);
+        view.setPadding(0, dp(2), 0, dp(4));
+        parent.addView(view);
+        return view;
     }
 
     private void addTitle(LinearLayout parent, String text) {

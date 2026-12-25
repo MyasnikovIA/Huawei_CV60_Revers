@@ -25,6 +25,8 @@ import ru.miacomsoft.cv60.sensors.PanoMetadata;
 import ru.miacomsoft.cv60.sensors.PoseSnapshot;
 import ru.miacomsoft.cv60.sensors.SensorFusion;
 import ru.miacomsoft.cv60.storage.MediaRepository;
+import ru.miacomsoft.cv60.storage.SafExporter;
+import ru.miacomsoft.cv60.storage.StorageConfig;
 import ru.miacomsoft.cv60.streaming.HttpH264Server;
 import ru.miacomsoft.cv60.tour.TourManager;
 import ru.miacomsoft.cv60.util.NetworkUtils;
@@ -43,6 +45,7 @@ public final class CameraSession {
     private volatile CameraListener listener;
     private final MediaRepository repository;
     private final AppSettings settings;
+    private final StorageConfig.Root storageRoot;
     private final SensorFusion sensorFusion;
     private final TourManager tourManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -58,6 +61,7 @@ public final class CameraSession {
     private volatile boolean tourActive;
     private volatile boolean liveViewStarted;
     private volatile RemoteLink remoteLink;
+    private volatile SafExporter exporter;
     private PoseSnapshot recordingStartPose;
     private long recordingStartTimeMs;
 
@@ -68,8 +72,9 @@ public final class CameraSession {
         this.previewSurface = previewSurface;
         this.liveResolutionSetting = liveResolutionSetting;
         this.listener = listener;
-        this.repository = new MediaRepository(this.context);
         this.settings = AppSettings.load(this.context);
+        this.storageRoot = StorageConfig.resolve(this.context, this.settings);
+        this.repository = new MediaRepository(this.storageRoot.directory);
         this.sensorFusion = new SensorFusion(this.context, settings.stepLengthMeters);
         this.tourManager = new TourManager(repository.getMediaDirectory(), settings);
         this.liveWidth = CameraResolution.liveWidth(liveResolutionSetting);
@@ -188,6 +193,18 @@ public final class CameraSession {
                 return;
             }
             mainHandler.post(sensorFusion::start);
+            if (storageRoot.saf) {
+                try {
+                    exporter = new SafExporter(context,
+                            repository.getMediaDirectory(), storageRoot.treeUri);
+                    exporter.start();
+                } catch (RuntimeException e) {
+                    notifyMessage("Не удалось открыть выбранную папку: " + e.getMessage());
+                }
+            } else if (storageRoot.fallback) {
+                notifyMessage("Нет доступа к " + settings.storagePath
+                        + "; используется внутренняя папка приложения");
+            }
 
             if (settings.localServerEnabled) {
                 notifyMessage("Запуск HTTP-сервера...");
@@ -502,6 +519,11 @@ public final class CameraSession {
         if (state.server != null) {
             state.server.close();
             state.server = null;
+        }
+        SafExporter activeExporter = exporter;
+        exporter = null;
+        if (activeExporter != null) {
+            activeExporter.stop();
         }
         if (state.camera != null) {
             state.camera.close();
