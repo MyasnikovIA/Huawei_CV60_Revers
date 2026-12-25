@@ -368,24 +368,28 @@ public final class Huawei360Camera {
     private void takePicture(int orientation) throws CameraException {
         byte[] command = usbCommand(CMD_TAKE_PICTURE);
         command[8] = (byte) (orientation & 0x03);
-
-        long deadline = System.currentTimeMillis() + 10000;
-        int lastStatus = -1;
-        while (System.currentTimeMillis() < deadline) {
-            int dataLength = transport.sendCommand(command);
-            if (dataLength >= 0) {
-                lastStatus = statusByte();
-                if (lastStatus == 0) {
-                    return;
-                }
-                if (isBusyStatus(lastStatus)) {
-                    sleep(50);
-                    continue;
-                }
-            }
-            sleep(50);
+        // The original application sends the shutter command once and (only
+        // when the camera explicitly answers "busy") resends it a single time.
+        // Repeatedly resending it while the camera is still handling the first
+        // shot makes the firmware queue extra pictures, which is why a single
+        // button press could produce two files.
+        int dataLength = transport.sendCommand(command);
+        if (dataLength < 0) {
+            throw new CameraException("Камера не приняла команду съёмки");
         }
-        throw new CameraException("Камера не приняла команду съёмки (status=" + lastStatus + ")");
+        int status = statusByte();
+        if (status == 3) {
+            Log.i(TAG, "Take picture busy, retry once");
+            dataLength = transport.sendCommand(command);
+            if (dataLength < 0) {
+                throw new CameraException("Повторная команда съёмки не принята");
+            }
+            status = statusByte();
+            if (status != 0) {
+                throw new CameraException("Камера не приняла команду съёмки (status="
+                        + status + ")");
+            }
+        }
     }
 
     private void waitForPictureDone() throws CameraException {
