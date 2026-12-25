@@ -42,6 +42,28 @@ public final class CameraResolution {
         }
     }
 
+    public static int photoWidth(int setting) {
+        switch (setting) {
+            case PHOTO_5376x2688:
+                return 5376;
+            case PHOTO_3840x1920:
+                return 3840;
+            default:
+                return 0;
+        }
+    }
+
+    public static int photoHeight(int setting) {
+        switch (setting) {
+            case PHOTO_5376x2688:
+                return 2688;
+            case PHOTO_3840x1920:
+                return 1920;
+            default:
+                return 0;
+        }
+    }
+
     public static String liveDimensions(int setting) {
         switch (setting) {
             case LIVE_1920x960:

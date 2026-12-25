@@ -7,6 +7,9 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.Surface;
 
+import org.json.JSONObject;
+
+import ru.miacomsoft.cv60.AppSettings;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -16,8 +19,14 @@ import java.util.concurrent.LinkedBlockingQueue;
 import ru.miacomsoft.cv60.h264.H264Decoder;
 import ru.miacomsoft.cv60.h264.H264NalUtils;
 import ru.miacomsoft.cv60.h264.H264Recorder;
+import ru.miacomsoft.cv60.sensors.MetadataStore;
+import ru.miacomsoft.cv60.sensors.PanoMetadata;
+import ru.miacomsoft.cv60.sensors.PoseSnapshot;
+import ru.miacomsoft.cv60.sensors.SensorFusion;
 import ru.miacomsoft.cv60.storage.MediaRepository;
 import ru.miacomsoft.cv60.streaming.HttpH264Server;
+import ru.miacomsoft.cv60.tour.TourManager;
+import ru.miacomsoft.cv60.util.NetworkUtils;
 
 /**
  * Owns the camera worker thread, the H.264 preview decoder, the HTTP stream
@@ -28,10 +37,13 @@ public final class CameraSession {
 
     private final Context context;
     private final UsbDevice device;
-    private final Surface previewSurface;
+    private volatile Surface previewSurface;
     private final int liveResolutionSetting;
-    private final CameraListener listener;
+    private volatile CameraListener listener;
     private final MediaRepository repository;
+    private final AppSettings settings;
+    private final SensorFusion sensorFusion;
+    private final TourManager tourManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LinkedBlockingQueue<Action> actions = new LinkedBlockingQueue<>();
 
@@ -42,6 +54,7 @@ public final class CameraSession {
     private volatile int serverPort = -1;
     private volatile int liveWidth;
     private volatile int liveHeight;
+    private volatile boolean tourActive;
 
     public CameraSession(Context context, UsbDevice device, Surface previewSurface,
                          int liveResolutionSetting, CameraListener listener) {
@@ -51,6 +64,9 @@ public final class CameraSession {
         this.liveResolutionSetting = liveResolutionSetting;
         this.listener = listener;
         this.repository = new MediaRepository(this.context);
+        this.settings = AppSettings.load(this.context);
+        this.sensorFusion = new SensorFusion(this.context, settings.stepLengthMeters);
+        this.tourManager = new TourManager(repository.getMediaDirectory(), settings);
         this.liveWidth = CameraResolution.liveWidth(liveResolutionSetting);
         this.liveHeight = CameraResolution.liveHeight(liveResolutionSetting);
     }
@@ -88,6 +104,41 @@ public final class CameraSession {
         }
     }
 
+    public void startTour() {
+        if (running) {
+            actions.offer(Action.startTour());
+        }
+    }
+
+    public void stopTour() {
+        if (running) {
+            actions.offer(Action.stopTour());
+        }
+    }
+
+    public boolean isTourActive() {
+        return tourActive;
+    }
+
+    public void refreshLocationPermissions() {
+        mainHandler.post(sensorFusion::refreshLocation);
+    }
+
+    public void setListener(CameraListener listener) {
+        this.listener = listener;
+    }
+
+    public void setPreviewSurface(Surface surface) {
+        this.previewSurface = surface;
+        if (running) {
+            actions.offer(Action.surface(surface));
+        }
+    }
+
+    public PoseSnapshot getPoseSnapshot() {
+        return sensorFusion.snapshot();
+    }
+
     public boolean isRunning() {
         return running;
     }
@@ -119,23 +170,38 @@ public final class CameraSession {
             state.camera = new Huawei360Camera(context);
             notifyMessage("Открытие USB-камеры...");
             state.camera.open(device);
+            try {
+                state.camera.setLogoType(settings.hideWatermark ? 0 : 1);
+            } catch (CameraException e) {
+                notifyMessage("Не удалось применить водяной знак: " + e.getMessage());
+            }
             if (stopRequested) {
                 return;
             }
+            mainHandler.post(sensorFusion::start);
 
-            notifyMessage("Запуск HTTP-сервера...");
-            try {
-                state.server = new HttpH264Server(repository.getMediaDirectory());
-                state.server.start();
-                serverPort = state.server.getPort();
-            } catch (IOException e) {
-                Log.w(TAG, "HTTP server did not start", e);
-                notifyMessage("HTTP-сервер не запущен: " + e.getMessage());
-                state.server = null;
+            if (settings.localServerEnabled) {
+                notifyMessage("Запуск HTTP-сервера...");
+                try {
+                    state.server = new HttpH264Server(repository.getMediaDirectory(),
+                            context.getAssets());
+                    state.server.start();
+                    serverPort = state.server.getPort();
+                } catch (IOException e) {
+                    Log.w(TAG, "HTTP server did not start", e);
+                    notifyMessage("HTTP-сервер не запущен: " + e.getMessage());
+                    state.server = null;
+                    serverPort = -1;
+                }
+            } else {
                 serverPort = -1;
             }
+            tourManager.setMediaBaseUrl("http://" + NetworkUtils.getPrimaryIpv4Address()
+                    + ":" + (serverPort > 0 ? serverPort : 8080) + "/files/");
 
-            state.decoder = new H264Decoder(previewSurface);
+            if (previewSurface != null && previewSurface.isValid()) {
+                state.decoder = new H264Decoder(previewSurface);
+            }
             notifyMessage("Запуск live-view " + CameraResolution.liveDimensions(
                     liveResolutionSetting) + "...");
             state.camera.startLiveView(liveResolutionSetting);
@@ -265,6 +331,37 @@ public final class CameraSession {
                     notifyMessage("Запись не ведётся");
                 }
                 break;
+            case TOUR_START:
+                if (!state.liveStarted) {
+                    notifyMessage("Live-view ещё не запущен");
+                } else if (tourActive) {
+                    notifyMessage("Тур уже идёт");
+                } else {
+                    tourManager.startTour();
+                    tourActive = true;
+                    notifyMessage("Тур начат. Снимайте точки: кадры свяжутся автоматически.");
+                }
+                break;
+            case TOUR_STOP:
+                if (tourActive) {
+                    tourManager.stopTour();
+                    tourActive = false;
+                    notifyMessage("Тур завершён");
+                } else {
+                    notifyMessage("Тур не активен");
+                }
+                break;
+            case SET_SURFACE:
+                if (state.decoder != null) {
+                    state.decoder.release();
+                    state.decoder = null;
+                }
+                previewSurface = action.surface;
+                if (previewSurface != null && previewSurface.isValid()
+                        && state.liveStarted) {
+                    state.decoder = new H264Decoder(previewSurface);
+                }
+                break;
             default:
                 break;
         }
@@ -276,6 +373,7 @@ public final class CameraSession {
             return;
         }
         notifyMessage("Съёмка " + CameraResolution.photoDimensions(photoResolution) + "...");
+        PoseSnapshot pose = sensorFusion.snapshot();
         File tempFile = repository.newTempFile(".jpg");
         try (FileOutputStream output = new FileOutputStream(tempFile)) {
             state.camera.capturePhoto(output, 0, photoResolution);
@@ -296,10 +394,30 @@ public final class CameraSession {
                 return;
             }
         }
+        try {
+            JSONObject metadata = PanoMetadata.buildPhoto(
+                    finalFile.getName(),
+                    CameraResolution.photoWidth(photoResolution),
+                    CameraResolution.photoHeight(photoResolution),
+                    pose,
+                    settings);
+            MetadataStore.writePhoto(finalFile, MetadataStore.jsonFileFor(finalFile), metadata);
+            if (tourActive) {
+                tourManager.onPhotoCaptured(finalFile, pose);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Metadata/tour write failed", e);
+            notifyMessage("Снимок сохранён, но метаданные/тур не записаны: " + e.getMessage());
+        }
         notifyPhotoSaved(finalFile);
     }
 
     private void cleanup(WorkerState state, boolean liveViewStarted) {
+        mainHandler.post(sensorFusion::stop);
+        if (tourActive) {
+            tourManager.stopTour();
+            tourActive = false;
+        }
         if (state.recordActive && state.recorder != null) {
             File finalFile = state.recorder.finish();
             state.recorder = null;
@@ -326,35 +444,59 @@ public final class CameraSession {
     }
 
     private void notifyMessage(String message) {
-        mainHandler.post(() -> listener.onCameraMessage(message));
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(() -> current.onCameraMessage(message));
+        }
     }
 
     private void notifyError(String message) {
-        mainHandler.post(() -> listener.onCameraError(message));
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(() -> current.onCameraError(message));
+        }
     }
 
     private void notifyLiveViewStarted(int width, int height, int port, File directory) {
-        mainHandler.post(() -> listener.onLiveViewStarted(width, height, port, directory));
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(() -> current.onLiveViewStarted(width, height, port, directory));
+        }
     }
 
     private void notifyLiveViewStopped() {
-        mainHandler.post(listener::onLiveViewStopped);
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(current::onLiveViewStopped);
+        }
     }
 
     private void notifyPhotoSaved(File file) {
-        mainHandler.post(() -> listener.onPhotoSaved(file));
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(() -> current.onPhotoSaved(file));
+        }
     }
 
     private void notifyRecordingStarted(File file) {
-        mainHandler.post(() -> listener.onRecordingStarted(file));
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(() -> current.onRecordingStarted(file));
+        }
     }
 
     private void notifyRecordingStopped(File file) {
-        mainHandler.post(() -> listener.onRecordingStopped(file));
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(() -> current.onRecordingStopped(file));
+        }
     }
 
     private void notifySessionStopped() {
-        mainHandler.post(listener::onSessionStopped);
+        CameraListener current = listener;
+        if (current != null) {
+            mainHandler.post(current::onSessionStopped);
+        }
     }
 
     private static void copyFile(File from, File to) throws IOException {
@@ -391,15 +533,22 @@ public final class CameraSession {
 
     private static final class Action {
         enum Type {
-            STOP, CAPTURE, START_RECORDING, STOP_RECORDING
+            STOP, CAPTURE, START_RECORDING, STOP_RECORDING, TOUR_START, TOUR_STOP,
+            SET_SURFACE
         }
 
         final Type type;
         final int photoResolution;
+        final Surface surface;
 
         private Action(Type type, int photoResolution) {
+            this(type, photoResolution, null);
+        }
+
+        private Action(Type type, int photoResolution, Surface surface) {
             this.type = type;
             this.photoResolution = photoResolution;
+            this.surface = surface;
         }
 
         static Action stop() {
@@ -416,6 +565,18 @@ public final class CameraSession {
 
         static Action stopRecording() {
             return new Action(Type.STOP_RECORDING, 0);
+        }
+
+        static Action startTour() {
+            return new Action(Type.TOUR_START, 0);
+        }
+
+        static Action stopTour() {
+            return new Action(Type.TOUR_STOP, 0);
+        }
+
+        static Action surface(Surface surface) {
+            return new Action(Type.SET_SURFACE, 0, surface);
         }
     }
 }

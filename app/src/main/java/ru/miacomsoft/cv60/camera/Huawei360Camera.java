@@ -38,6 +38,7 @@ public final class Huawei360Camera {
     private static final int CMD_CHECK_PICTURE_STATUS = 0x0205;
     private static final int CMD_SET_PHOTO_RESOLUTION = 0x0403;
     private static final int CMD_SET_VIDEO_RESOLUTION = 0x0404;
+    private static final int CMD_SET_LOGO_TYPE = 0x0411;
 
     private static final int COMMAND_TIMEOUT_MS = 15000;
     private static final int FRAME_TIMEOUT_MS = 15000;
@@ -166,6 +167,23 @@ public final class Huawei360Camera {
         command[4] = 0x01;
         if (transport.sendData(command, new byte[]{(byte) setting}, 1) != 0) {
             throw new CameraException("Камера не приняла разрешение видео");
+        }
+    }
+
+    /**
+     * Camera OSD/watermark setting.  Firmware value 0 hides the "HUAWEI 360
+     * CAMERA" watermark, value 1 shows it.  These values are the inverse of
+     * the UI spinner index used by the original application
+     * (`a.c.b.h()` maps UI 0=On -> firmware 1, UI 1=Off -> firmware 0).
+     */
+    public void setLogoType(int logoType) throws CameraException {
+        if (logoType != 0 && logoType != 1) {
+            throw new CameraException("Недопустимый режим логотипа: " + logoType);
+        }
+        byte[] command = settingCommand(CMD_SET_LOGO_TYPE);
+        command[4] = 0x01;
+        if (transport.sendData(command, new byte[]{(byte) logoType}, 1) != 0) {
+            throw new CameraException("Камера не приняла настройку водяного знака");
         }
     }
 

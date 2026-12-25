@@ -1,11 +1,17 @@
 package ru.miacomsoft.cv60.streaming;
 
+import android.content.res.AssetManager;
 import android.util.Log;
 
-import java.io.BufferedReader;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
@@ -16,6 +22,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -25,31 +32,32 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import ru.miacomsoft.cv60.h264.H264NalUtils;
+import ru.miacomsoft.cv60.sensors.JpegXmp;
+import ru.miacomsoft.cv60.sensors.MetadataStore;
 import ru.miacomsoft.cv60.util.NetworkUtils;
 
 /**
- * Tiny HTTP server:
+ * Local HTTP server.
  *
  * <ul>
- *   <li>{@code /live.h264} - continuous raw H.264 stream for VLC</li>
- *   <li>{@code /live.m3u} - VLC playlist pointing to the stream</li>
- *   <li>{@code /} - status page</li>
- *   <li>{@code /files/} - local photo/video browser</li>
+ *   <li>{@code /} - HTML panorama viewer with a file sidebar</li>
+ *   <li>{@code /api/library} - photo/video metadata for the viewer</li>
+ *   <li>{@code /files/<name>} - saved JPEG/MP4/JSON and HTTP Range</li>
+ *   <li>{@code PUT /files/<name>.json} - save a sidecar JSON from the web editor</li>
+ *   <li>{@code /live.h264} - raw H.264 stream for VLC</li>
+ *   <li>{@code /live.m3u} - VLC playlist</li>
  * </ul>
- *
- * <p>Every stream client waits for the next key frame.  This makes a VLC
- * connection opened at an arbitrary moment immediately decodable.  The server
- * never blocks the camera worker; slow clients are disconnected when their
- * queue fills.</p>
  */
 public final class HttpH264Server implements AutoCloseable {
     private static final String TAG = "CV60-HTTP";
     private static final int START_PORT = 8080;
     private static final int PORT_TRIES = 10;
     private static final int STREAM_QUEUE_DEPTH = 60;
+    private static final int MAX_JSON_BODY = 2 * 1024 * 1024;
 
     private final File mediaDirectory;
     private final String canonicalMediaDirectory;
+    private final AssetManager assetManager;
     private final List<StreamClient> clients = new CopyOnWriteArrayList<>();
 
     private ServerSocket serverSocket;
@@ -58,9 +66,10 @@ public final class HttpH264Server implements AutoCloseable {
     private volatile byte[] cachedSpsWithStartCode;
     private volatile byte[] cachedPpsWithStartCode;
 
-    public HttpH264Server(File mediaDirectory) throws IOException {
+    public HttpH264Server(File mediaDirectory, AssetManager assetManager) throws IOException {
         this.mediaDirectory = mediaDirectory;
         this.canonicalMediaDirectory = mediaDirectory.getCanonicalPath() + File.separator;
+        this.assetManager = assetManager;
     }
 
     public void start() throws IOException {
@@ -143,20 +152,23 @@ public final class HttpH264Server implements AutoCloseable {
         boolean streamStarted = false;
         try {
             socket.setSoTimeout(5000);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    socket.getInputStream(), StandardCharsets.ISO_8859_1));
-            String requestLine = reader.readLine();
-            if (requestLine == null) {
+            InputStream input = socket.getInputStream();
+            String requestHead = readHttpHead(input);
+            if (requestHead == null) {
                 return;
             }
-            String[] requestParts = requestLine.split(" ");
-            if (requestParts.length < 2) {
+            String[] lines = requestHead.split("\\r?\\n");
+            if (lines.length == 0) {
+                return;
+            }
+            String[] parts = lines[0].split(" ");
+            if (parts.length < 2) {
                 sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
                         "Bad request".getBytes(StandardCharsets.UTF_8), false);
                 return;
             }
-            String method = requestParts[0];
-            String target = requestParts[1];
+            String method = parts[0];
+            String target = parts[1];
             String path = target;
             int queryIndex = path.indexOf('?');
             if (queryIndex >= 0) {
@@ -165,19 +177,34 @@ public final class HttpH264Server implements AutoCloseable {
             boolean head = "HEAD".equalsIgnoreCase(method);
             String host = null;
             String rangeHeader = null;
-            String header;
-            while ((header = reader.readLine()) != null && !header.isEmpty()) {
-                int colon = header.indexOf(':');
+            long contentLength = -1L;
+            for (int i = 1; i < lines.length; i++) {
+                String line = lines[i];
+                int colon = line.indexOf(':');
                 if (colon <= 0) {
                     continue;
                 }
-                String name = header.substring(0, colon).trim().toLowerCase(Locale.US);
-                String value = header.substring(colon + 1).trim();
+                String name = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                String value = line.substring(colon + 1).trim();
                 if ("host".equals(name)) {
                     host = value;
                 } else if ("range".equals(name)) {
                     rangeHeader = value;
+                } else if ("content-length".equals(name)) {
+                    try {
+                        contentLength = Long.parseLong(value);
+                    } catch (NumberFormatException ignored) {
+                    }
                 }
+            }
+
+            if ("OPTIONS".equalsIgnoreCase(method)) {
+                sendCorsPreflight(socket);
+                return;
+            }
+            if ("PUT".equalsIgnoreCase(method)) {
+                handlePut(socket, path, input, contentLength);
+                return;
             }
 
             if ("/live.h264".equals(path) || "/live".equals(path)
@@ -203,6 +230,12 @@ public final class HttpH264Server implements AutoCloseable {
                         + base + "/live.h264\n";
                 sendSimpleResponse(socket, 200, "OK", "audio/x-mpegurl",
                         playlist.getBytes(StandardCharsets.UTF_8), head);
+                return;
+            }
+            if ("/api/library".equals(path)) {
+                byte[] body = buildLibraryJson().getBytes(StandardCharsets.UTF_8);
+                sendSimpleResponse(socket, 200, "OK", "application/json; charset=utf-8",
+                        body, head);
                 return;
             }
             if ("/files".equals(path) || "/files/".equals(path)) {
@@ -236,9 +269,22 @@ public final class HttpH264Server implements AutoCloseable {
                 sendFile(socket, file, head, rangeHeader);
                 return;
             }
-            if ("/".equals(path) || "/index.html".equals(path)) {
-                byte[] html = buildIndexPage().getBytes(StandardCharsets.UTF_8);
-                sendSimpleResponse(socket, 200, "OK", "text/html; charset=utf-8", html, head);
+            if ("/".equals(path) || "/index.html".equals(path)
+                    || "/viewer.html".equals(path)) {
+                serveAsset(socket, "web/index.html", head);
+                return;
+            }
+            if (path.startsWith("/web/")) {
+                serveAsset(socket, "web/" + path.substring("/web/".length()), head);
+                return;
+            }
+            if (path.startsWith("/pannellum/")) {
+                serveAsset(socket, "pannellum/" + path.substring("/pannellum/".length()), head);
+                return;
+            }
+            if ("/favicon.ico".equals(path)) {
+                sendSimpleResponse(socket, 204, "No Content", "image/x-icon",
+                        new byte[0], head);
                 return;
             }
             sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
@@ -252,13 +298,227 @@ public final class HttpH264Server implements AutoCloseable {
         }
     }
 
+    private String readHttpHead(InputStream input) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        boolean terminated = false;
+        while (true) {
+            int b = input.read();
+            if (b < 0) {
+                break;
+            }
+            out.write(b);
+            if (out.size() > 64 * 1024) {
+                throw new IOException("HTTP headers too large");
+            }
+            if (b == '\n') {
+                byte[] data = out.toByteArray();
+                int n = data.length;
+                if (n >= 2 && data[n - 2] == '\n') {
+                    terminated = true;
+                    break;
+                }
+                if (n >= 4 && data[n - 2] == '\r'
+                        && data[n - 3] == '\n' && data[n - 4] == '\r') {
+                    terminated = true;
+                    break;
+                }
+            }
+        }
+        if (!terminated) {
+            return null;
+        }
+        return new String(out.toByteArray(), StandardCharsets.ISO_8859_1);
+    }
+
+    private void handlePut(Socket socket, String path, InputStream input, long contentLength)
+            throws IOException, JSONException {
+        if (!path.startsWith("/files/") || !path.endsWith(".json")) {
+            sendSimpleResponse(socket, 405, "Method Not Allowed", "text/plain; charset=utf-8",
+                    "Only JSON sidecars under /files/ can be updated".getBytes(
+                            StandardCharsets.UTF_8), false);
+            return;
+        }
+        String name;
+        try {
+            name = URLDecoder.decode(path.substring("/files/".length()), "UTF-8");
+        } catch (Exception e) {
+            sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
+                    "Bad file name".getBytes(StandardCharsets.UTF_8), false);
+            return;
+        }
+        if (name.isEmpty() || name.contains("/") || name.contains("\\")
+                || name.startsWith(".") || !name.endsWith(".json")) {
+            sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
+                    "Bad file name".getBytes(StandardCharsets.UTF_8), false);
+            return;
+        }
+        if (contentLength < 0) {
+            sendSimpleResponse(socket, 411, "Length Required", "text/plain; charset=utf-8",
+                    "Content-Length required".getBytes(StandardCharsets.UTF_8), false);
+            return;
+        }
+        if (contentLength > MAX_JSON_BODY) {
+            sendSimpleResponse(socket, 413, "Payload Too Large", "text/plain; charset=utf-8",
+                    "JSON body too large".getBytes(StandardCharsets.UTF_8), false);
+            return;
+        }
+        byte[] body = readBody(input, (int) contentLength);
+        String text = new String(body, StandardCharsets.UTF_8);
+        try {
+            new JSONObject(text);
+        } catch (JSONException e) {
+            sendSimpleResponse(socket, 400, "Bad Request", "text/plain; charset=utf-8",
+                    "Invalid JSON".getBytes(StandardCharsets.UTF_8), false);
+            return;
+        }
+        File file = new File(mediaDirectory, name);
+        String canonical = file.getCanonicalPath();
+        if (!canonical.startsWith(canonicalMediaDirectory) || file.isDirectory()) {
+            sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
+                    "Not found".getBytes(StandardCharsets.UTF_8), false);
+            return;
+        }
+        MetadataStore.writeText(file, text);
+        boolean xmpUpdated = false;
+        String base = name.substring(0, name.length() - ".json".length());
+        File jpeg = new File(mediaDirectory, base + ".jpg");
+        if (!jpeg.isFile()) {
+            jpeg = new File(mediaDirectory, base + ".jpeg");
+        }
+        if (jpeg.isFile()) {
+            try {
+                JpegXmp.embed(jpeg, text);
+                xmpUpdated = true;
+            } catch (Exception e) {
+                Log.w(TAG, "XMP update failed for " + jpeg.getName(), e);
+            }
+        }
+        JSONObject responseObject = new JSONObject();
+        responseObject.put("ok", true);
+        responseObject.put("xmp", xmpUpdated);
+        byte[] response = responseObject.toString().getBytes(StandardCharsets.UTF_8);
+        sendSimpleResponse(socket, 200, "OK", "application/json; charset=utf-8", response, false);
+    }
+
+    private byte[] readBody(InputStream input, int length) throws IOException {
+        byte[] body = new byte[length];
+        int offset = 0;
+        while (offset < length) {
+            int read = input.read(body, offset, length - offset);
+            if (read < 0) {
+                throw new IOException("Unexpected end of request body");
+            }
+            offset += read;
+        }
+        return body;
+    }
+
+    private String buildLibraryJson() throws JSONException {
+        JSONArray photos = new JSONArray();
+        JSONArray videos = new JSONArray();
+        JSONArray tours = new JSONArray();
+        File[] all = mediaDirectory.listFiles();
+        List<File> files = new ArrayList<>();
+        if (all != null) {
+            Collections.addAll(files, all);
+        }
+        Collections.sort(files, new Comparator<File>() {
+            @Override
+            public int compare(File left, File right) {
+                return Long.compare(right.lastModified(), left.lastModified());
+            }
+        });
+        for (File file : files) {
+            if (!file.isFile() || file.getName().startsWith(".")) {
+                continue;
+            }
+            String name = file.getName();
+            String lower = name.toLowerCase(Locale.US);
+            if (lower.startsWith("tour_") && lower.endsWith(".json")) {
+                try {
+                    tours.put(MetadataStore.readJson(file));
+                } catch (Exception ignored) {
+                }
+                continue;
+            }
+            boolean photo = lower.endsWith(".jpg") || lower.endsWith(".jpeg");
+            boolean video = lower.endsWith(".mp4") || lower.endsWith(".h264");
+            if (!photo && !video) {
+                continue;
+            }
+            JSONObject item = new JSONObject();
+            item.put("name", name);
+            item.put("url", "/files/" + encodeName(name));
+            item.put("size", file.length());
+            item.put("mtime", file.lastModified());
+            File json = MetadataStore.jsonFileFor(file);
+            if (json.isFile()) {
+                try {
+                    item.put("metadata", MetadataStore.readJson(json));
+                    item.put("jsonUrl", "/files/" + encodeName(json.getName()));
+                    item.put("json", json.getName());
+                } catch (Exception e) {
+                    item.put("metadataError", e.getMessage());
+                }
+            }
+            if (photo) {
+                photos.put(item);
+            } else {
+                videos.put(item);
+            }
+        }
+        JSONObject root = new JSONObject();
+        root.put("generatedAt", System.currentTimeMillis());
+        root.put("port", getPort());
+        root.put("photos", photos);
+        root.put("videos", videos);
+        root.put("tours", tours);
+        return root.toString();
+    }
+
+    private void serveAsset(Socket socket, String assetPath, boolean head) throws IOException {
+        if (assetManager == null || assetPath.contains("..")) {
+            sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
+                    "Not found".getBytes(StandardCharsets.UTF_8), head);
+            return;
+        }
+        try (InputStream input = assetManager.open(assetPath)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                if (read > 0) {
+                    out.write(buffer, 0, read);
+                }
+            }
+            byte[] body = out.toByteArray();
+            sendSimpleResponse(socket, 200, "OK", guessContentType(assetPath), body, head);
+        } catch (IOException e) {
+            sendSimpleResponse(socket, 404, "Not Found", "text/plain; charset=utf-8",
+                    "Not found".getBytes(StandardCharsets.UTF_8), head);
+        }
+    }
+
     private void writeStreamHeaders(OutputStream output) throws IOException {
         String headers = "HTTP/1.0 200 OK\r\n"
                 + "Content-Type: video/h264\r\n"
                 + "Cache-Control: no-cache, no-store\r\n"
                 + "Pragma: no-cache\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
                 + "Connection: close\r\n"
                 + "\r\n";
+        output.write(headers.getBytes(StandardCharsets.US_ASCII));
+        output.flush();
+    }
+
+    private void sendCorsPreflight(Socket socket) throws IOException {
+        OutputStream output = socket.getOutputStream();
+        String headers = "HTTP/1.1 204 No Content\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
+                + "Access-Control-Allow-Methods: GET, HEAD, PUT, OPTIONS\r\n"
+                + "Access-Control-Allow-Headers: Content-Type\r\n"
+                + "Content-Length: 0\r\n"
+                + "Connection: close\r\n\r\n";
         output.write(headers.getBytes(StandardCharsets.US_ASCII));
         output.flush();
     }
@@ -270,6 +530,7 @@ public final class HttpH264Server implements AutoCloseable {
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + body.length + "\r\n"
                 + "Cache-Control: no-cache\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
                 + "Connection: close\r\n"
                 + "\r\n";
         output.write(headers.getBytes(StandardCharsets.US_ASCII));
@@ -342,6 +603,7 @@ public final class HttpH264Server implements AutoCloseable {
                     .append(end).append("/").append(fileLength).append("\r\n");
         }
         headers.append("Cache-Control: no-cache\r\n");
+        headers.append("Access-Control-Allow-Origin: *\r\n");
         headers.append("Connection: close\r\n\r\n");
         output.write(headers.toString().getBytes(StandardCharsets.US_ASCII));
         if (!head && contentLength > 0) {
@@ -371,6 +633,7 @@ public final class HttpH264Server implements AutoCloseable {
                 + "Content-Range: bytes */" + fileLength + "\r\n"
                 + "Content-Type: text/plain; charset=utf-8\r\n"
                 + "Content-Length: " + body.length() + "\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
                 + "Connection: close\r\n\r\n";
         output.write(headers.getBytes(StandardCharsets.US_ASCII));
         if (!head) {
@@ -384,35 +647,34 @@ public final class HttpH264Server implements AutoCloseable {
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
             return "image/jpeg";
         }
+        if (lower.endsWith(".png")) {
+            return "image/png";
+        }
+        if (lower.endsWith(".svg")) {
+            return "image/svg+xml";
+        }
         if (lower.endsWith(".mp4")) {
             return "video/mp4";
         }
         if (lower.endsWith(".h264") || lower.endsWith(".264")) {
             return "video/h264";
         }
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+            return "text/html; charset=utf-8";
+        }
+        if (lower.endsWith(".css")) {
+            return "text/css; charset=utf-8";
+        }
+        if (lower.endsWith(".js")) {
+            return "application/javascript; charset=utf-8";
+        }
+        if (lower.endsWith(".json")) {
+            return "application/json; charset=utf-8";
+        }
         if (lower.endsWith(".m3u") || lower.endsWith(".m3u8")) {
             return "audio/x-mpegurl";
         }
         return "application/octet-stream";
-    }
-
-    private String buildIndexPage() {
-        String ip = NetworkUtils.getPrimaryIpv4Address();
-        int port = getPort();
-        return "<!doctype html><html><head><meta charset=\"utf-8\">"
-                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                + "<title>CV60 Java Camera</title></head>"
-                + "<body style=\"font-family:sans-serif;background:#1e1e1e;color:#eee;padding:24px\">"
-                + "<h1>Huawei 360 Camera (Java)</h1>"
-                + "<p>VLC: <a style=\"color:#4dd0e1\" href=\"/live.h264\">"
-                + "http://" + ip + ":" + port + "/live.h264</a></p>"
-                + "<p>Плейлист VLC: <a style=\"color:#4dd0e1\" href=\"/live.m3u\">"
-                + "http://" + ip + ":" + port + "/live.m3u</a></p>"
-                + "<p>Сохранённые файлы: <a style=\"color:#4dd0e1\" href=\"/files/\">"
-                + "http://" + ip + ":" + port + "/files/</a></p>"
-                + "<p>Поток идёт в формате raw H.264 Annex-B. В VLC выберите "
-                + "«Медиа → Открыть поток» и укажите ссылку выше.</p>"
-                + "</body></html>";
     }
 
     private String buildFileListPage() {
@@ -436,26 +698,28 @@ public final class HttpH264Server implements AutoCloseable {
                 .append("<title>CV60 files</title></head>")
                 .append("<body style=\"font-family:sans-serif;background:#1e1e1e;color:#eee;padding:24px\">")
                 .append("<h1>Файлы камеры</h1>")
-                .append("<p><a style=\"color:#4dd0e1\" href=\"/\">На главную</a></p><ul>");
+                .append("<p><a style=\"color:#4dd0e1\" href=\"/\">Панорамный просмотр</a></p><ul>");
         if (visible.isEmpty()) {
             html.append("<li>Пока нет сохранённых файлов.</li>");
         } else {
             for (File file : visible) {
-                String encoded;
-                try {
-                    encoded = URLEncoder.encode(file.getName(), "UTF-8")
-                            .replace("+", "%20");
-                } catch (Exception e) {
-                    encoded = escapeHtml(file.getName());
-                }
                 html.append("<li><a style=\"color:#4dd0e1\" href=\"/files/")
-                        .append(encoded).append("\">").append(escapeHtml(file.getName()))
+                        .append(encodeName(file.getName())).append("\">")
+                        .append(escapeHtml(file.getName()))
                         .append("</a> — ").append(Math.max(1, file.length() / 1024))
                         .append(" КБ</li>");
             }
         }
         html.append("</ul></body></html>");
         return html.toString();
+    }
+
+    private static String encodeName(String name) {
+        try {
+            return URLEncoder.encode(name, "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return name;
+        }
     }
 
     private static String escapeHtml(String value) {

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101418">
+    <title>CV60 · Панорамы</title>
+    <link rel="stylesheet" href="/pannellum/pannellum.css">
+    <link rel="stylesheet" href="/web/viewer.css">
+</head>
+<body>
+<div id="app">
+    <aside id="sidebar">
+        <header class="brand">
+            <span class="brand-mark">360</span>
+            <span class="brand-text">CV60 <small>Живые панорамы</small></span>
+        </header>
+        <div class="side-controls">
+            <input id="search" type="search" placeholder="Поиск файла..." autocomplete="off">
+            <select id="tourFilter" title="Фильтр по туру">
+                <option value="">Все туры</option>
+            </select>
+        </div>
+        <div id="fileList" class="file-list" aria-label="Файлы панорам"></div>
+        <section id="videoSection" class="video-section hidden">
+            <div class="video-title">Видео</div>
+            <div id="videoList" class="video-list"></div>
+        </section>
+        <footer class="side-footer">
+            <a href="/live.h264" target="_blank" rel="noopener">Live H.264</a>
+            <a href="/live.m3u" target="_blank" rel="noopener">M3U для VLC</a>
+            <a href="/files/" target="_blank" rel="noopener">Все файлы</a>
+        </footer>
+    </aside>
+    <main id="main">
+        <div id="viewer"></div>
+        <div id="topBar">
+            <div class="top-title">
+                <span id="currentTitle">Панорамы</span>
+                <span id="currentSub" class="top-sub"></span>
+            </div>
+            <div class="top-actions">
+                <button id="infoToggle" class="ghost" type="button">Инфо</button>
+                <button id="refreshButton" class="ghost" type="button">Обновить</button>
+                <button id="editToggle" class="primary" type="button">Редактировать точки</button>
+            </div>
+        </div>
+        <div id="loading" class="loading">Загрузка...</div>
+        <div id="infoPanel" class="info-panel hidden">
+            <div class="panel-head">
+                <span>Метаданные кадра</span>
+                <button id="infoClose" class="icon-button" type="button" aria-label="Закрыть">×</button>
+            </div>
+            <div id="infoBody" class="info-body"></div>
+        </div>
+        <aside id="editPanel" class="edit-panel hidden">
+            <div class="panel-head">
+                <span>Точки перехода</span>
+                <button id="editClose" class="icon-button" type="button" aria-label="Закрыть">×</button>
+            </div>
+            <p class="hint">Наведите вид на нужное место (обычно на пол), выберите цель и нажмите «Добавить переход». Точка создаётся в центре текущего вида.</p>
+            <label class="field-label" for="targetSelect">Целевая панорама</label>
+            <select id="targetSelect" class="wide"></select>
+            <div class="two-columns">
+                <label class="field-label">Yaw цели
+                    <input id="targetYaw" type="number" step="1" value="0">
+                </label>
+                <label class="field-label">Pitch цели
+                    <input id="targetPitch" type="number" step="1" value="0">
+                </label>
+            </div>
+            <div class="button-row">
+                <button id="addHotspot" class="primary" type="button">Добавить переход в центре</button>
+                <button id="saveView" type="button">Запомнить вид</button>
+            </div>
+            <div class="field-label">Переходы текущей панорамы</div>
+            <div id="hotspotList" class="hotspot-list"></div>
+        </aside>
+    </main>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script>
+    // The Pano360 build of Pannellum 2.5.6 calls updateHotSpotsScale() from
+    // its resize handler without shipping that helper. Hotspots are already
+    // re-rendered by the normal render loop, so the missing helper can be a
+    // no-op and the local library remains usable.
+    window.updateHotSpotsScale = window.updateHotSpotsScale || function () {};
+</script>
+<script src="/pannellum/pannellum.js"></script>
+<script src="/pannellum/libpannellum.js"></script>
+<script src="/web/viewer.js"></script>
+</body>
+</html>

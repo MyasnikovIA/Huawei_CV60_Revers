@@ -1,5 +1,6 @@
 package ru.miacomsoft.cv60;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
@@ -9,6 +10,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.hardware.usb.UsbDevice;
@@ -68,6 +70,7 @@ public final class MainActivity extends Activity
             CameraResolution.LIVE_1280x640,
             CameraResolution.LIVE_1920x960
     };
+    private static final int REQUEST_LOCATION = 7101;
     private static final String[] LIVE_LABELS = {
             "Поток 1280 x 640",
             "Поток 1920 x 960"
@@ -92,6 +95,7 @@ public final class MainActivity extends Activity
     private boolean wantCamera = true;
     private boolean liveViewActive;
     private boolean photoInFlight;
+    private boolean locationPermissionRequested;
     private int serverPort = -1;
     private int liveWidth;
     private int liveHeight;
@@ -104,6 +108,8 @@ public final class MainActivity extends Activity
     private Button photoButton;
     private Button recordButton;
     private Button vlcButton;
+    private Button tourButton;
+    private Button settingsButton;
     private Spinner photoSpinner;
     private Spinner liveSpinner;
     private TextView statusText;
@@ -130,6 +136,7 @@ public final class MainActivity extends Activity
         isStarted = true;
         refreshUsbDevice(wantCamera, false);
         maybeStartCamera();
+        requestLocationPermissionIfNeeded();
         refreshUi();
     }
 
@@ -229,6 +236,24 @@ public final class MainActivity extends Activity
         vlcButton.setOnClickListener(v -> showVlcDialog());
         addWeighted(buttonRow, vlcButton);
         controls.addView(buttonRow);
+
+        LinearLayout tourRow = new LinearLayout(this);
+        tourRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        tourButton = new Button(this);
+        tourButton.setText("ТУР");
+        tourButton.setTextSize(16);
+        tourButton.setEnabled(false);
+        tourButton.setOnClickListener(v -> onTourClicked());
+        addWeighted(tourRow, tourButton);
+
+        settingsButton = new Button(this);
+        settingsButton.setText("НАСТРОЙКИ");
+        settingsButton.setTextSize(16);
+        settingsButton.setOnClickListener(v -> startActivity(
+                new Intent(this, SettingsActivity.class)));
+        addWeighted(tourRow, settingsButton);
+        controls.addView(tourRow);
 
         LinearLayout formatRow = new LinearLayout(this);
         formatRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -503,6 +528,50 @@ public final class MainActivity extends Activity
         refreshUi();
     }
 
+    private void onTourClicked() {
+        if (session == null || !liveViewActive) {
+            return;
+        }
+        if (session.isTourActive()) {
+            session.stopTour();
+            tourButton.setText("ТУР");
+            lastMessage = "Остановка тура...";
+        } else {
+            session.startTour();
+            tourButton.setText("СТОП ТУР");
+            lastMessage = "Запуск тура...";
+        }
+        refreshUi();
+    }
+
+    private void requestLocationPermissionIfNeeded() {
+        if (locationPermissionRequested) {
+            return;
+        }
+        boolean fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!fine && !coarse) {
+            locationPermissionRequested = true;
+            requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+            }, REQUEST_LOCATION);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_LOCATION) {
+            if (session != null) {
+                session.refreshLocationPermissions();
+            }
+        }
+    }
+
     private void showVlcDialog() {
         if (serverPort <= 0) {
             new AlertDialog.Builder(this)
@@ -557,6 +626,9 @@ public final class MainActivity extends Activity
         }
         if (recordButton != null) {
             recordButton.setEnabled(session != null && liveViewActive && !stopping);
+        }
+        if (tourButton != null) {
+            tourButton.setEnabled(session != null && liveViewActive && !stopping);
         }
         if (liveSpinner != null) {
             liveSpinner.setEnabled(session == null || stopping);
@@ -623,6 +695,12 @@ public final class MainActivity extends Activity
         if (message != null && "Запись отменена".equals(message)) {
             recordButton.setText("ЗАПИСЬ");
         }
+        if (message != null && message.startsWith("Тур начат")) {
+            tourButton.setText("СТОП ТУР");
+        } else if (message != null && (message.startsWith("Тур завершён")
+                || message.startsWith("Тур не активен"))) {
+            tourButton.setText("ТУР");
+        }
         refreshUi();
     }
 
@@ -636,6 +714,7 @@ public final class MainActivity extends Activity
         liveViewActive = false;
         lastMessage = "Ошибка: " + message;
         recordButton.setText("ЗАПИСЬ");
+        tourButton.setText("ТУР");
         Toast.makeText(this, lastMessage, Toast.LENGTH_LONG).show();
         refreshUi();
     }
@@ -663,6 +742,7 @@ public final class MainActivity extends Activity
         serverPort = -1;
         photoInFlight = false;
         recordButton.setText("ЗАПИСЬ");
+        tourButton.setText("ТУР");
         refreshUi();
     }
 
@@ -711,6 +791,7 @@ public final class MainActivity extends Activity
         serverPort = -1;
         photoInFlight = false;
         recordButton.setText("ЗАПИСЬ");
+        tourButton.setText("ТУР");
         if (!wantCamera) {
             lastMessage = "Камера остановлена";
         }
