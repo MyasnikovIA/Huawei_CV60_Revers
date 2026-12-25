@@ -576,7 +576,9 @@ function esc(value) {
 }
 function ts(value) {
   if (!value) return '—';
-  const date = new Date(value);
+  let ms = value;
+  if (typeof value === 'number' && value < 1000000000000) ms = value * 1000;
+  const date = new Date(ms);
   return isNaN(date.getTime()) ? '—' : date.toLocaleString('ru-RU');
 }
 function number(value, digits) {
