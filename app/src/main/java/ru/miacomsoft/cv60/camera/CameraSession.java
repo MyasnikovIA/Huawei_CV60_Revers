@@ -19,6 +19,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import ru.miacomsoft.cv60.h264.H264Decoder;
 import ru.miacomsoft.cv60.h264.H264NalUtils;
 import ru.miacomsoft.cv60.h264.H264Recorder;
+import ru.miacomsoft.cv60.remote.RemoteLink;
 import ru.miacomsoft.cv60.sensors.MetadataStore;
 import ru.miacomsoft.cv60.sensors.PanoMetadata;
 import ru.miacomsoft.cv60.sensors.PoseSnapshot;
@@ -55,6 +56,10 @@ public final class CameraSession {
     private volatile int liveWidth;
     private volatile int liveHeight;
     private volatile boolean tourActive;
+    private volatile boolean liveViewStarted;
+    private volatile RemoteLink remoteLink;
+    private PoseSnapshot recordingStartPose;
+    private long recordingStartTimeMs;
 
     public CameraSession(Context context, UsbDevice device, Surface previewSurface,
                          int liveResolutionSetting, CameraListener listener) {
@@ -151,6 +156,10 @@ public final class CameraSession {
         return serverPort;
     }
 
+    public boolean isLiveViewStarted() {
+        return liveViewStarted;
+    }
+
     public int getLiveWidth() {
         return liveWidth;
     }
@@ -165,7 +174,7 @@ public final class CameraSession {
 
     private void runWorker() {
         WorkerState state = new WorkerState();
-        boolean liveViewStarted = false;
+        boolean liveStartedLocal = false;
         try {
             state.camera = new Huawei360Camera(context);
             notifyMessage("Открытие USB-камеры...");
@@ -206,8 +215,18 @@ public final class CameraSession {
                     liveResolutionSetting) + "...");
             state.camera.startLiveView(liveResolutionSetting);
             liveViewStarted = true;
+            liveStartedLocal = true;
             state.liveStarted = true;
             notifyLiveViewStarted(liveWidth, liveHeight, serverPort, repository.getMediaDirectory());
+            if (settings.remoteClientEnabled) {
+                RemoteLink link = new RemoteLink(context, settings,
+                        repository.getMediaDirectory(), this);
+                remoteLink = link;
+                link.start();
+                notifyMessage("Внешний сервер: " + settings.videoHost + ":"
+                        + settings.videoPort + " / " + settings.telemetryHost + ":"
+                        + settings.telemetryPort);
+            }
 
             while (!stopRequested) {
                 Action action = actions.poll();
@@ -240,7 +259,7 @@ public final class CameraSession {
             Log.e(TAG, "Camera worker failed", e);
             notifyError("Ошибка камеры: " + e.getMessage());
         } finally {
-            cleanup(state, liveViewStarted);
+            cleanup(state, liveStartedLocal);
             running = false;
             notifySessionStopped();
         }
@@ -260,6 +279,10 @@ public final class CameraSession {
             } catch (RuntimeException e) {
                 Log.w(TAG, "HTTP publish failed", e);
             }
+        }
+        RemoteLink link = remoteLink;
+        if (link != null) {
+            link.onVideoFrame(frame.data, info, state.sps, state.pps);
         }
         if (state.recordPending && info.idr && state.sps != null && state.pps != null) {
             startRecorder(state, frame.width, frame.height);
@@ -288,7 +311,13 @@ public final class CameraSession {
             state.recordPending = false;
             state.recordActive = true;
             recordingActive = true;
+            recordingStartPose = sensorFusion.snapshot();
+            recordingStartTimeMs = System.currentTimeMillis();
             notifyRecordingStarted(mp4File);
+            RemoteLink link = remoteLink;
+            if (link != null) {
+                link.onRecordingStarted(mp4File);
+            }
             notifyMessage("Запись запущена: " + mp4File.getName());
         } catch (IOException e) {
             Log.w(TAG, "Recorder start failed", e);
@@ -322,7 +351,12 @@ public final class CameraSession {
                     state.recorder = null;
                     state.recordActive = false;
                     recordingActive = false;
+                    writeVideoMetadata(finalFile);
                     notifyRecordingStopped(finalFile);
+                    RemoteLink link = remoteLink;
+                    if (link != null) {
+                        link.onRecordingStopped(finalFile);
+                    }
                     notifyMessage("Видео сохранено: " + finalFile.getName());
                 } else if (state.recordPending) {
                     state.recordPending = false;
@@ -409,10 +443,35 @@ public final class CameraSession {
             Log.w(TAG, "Metadata/tour write failed", e);
             notifyMessage("Снимок сохранён, но метаданные/тур не записаны: " + e.getMessage());
         }
+        RemoteLink link = remoteLink;
+        if (link != null) {
+            link.onPhotoSaved(finalFile);
+        }
         notifyPhotoSaved(finalFile);
     }
 
+    private void writeVideoMetadata(File finalFile) {
+        PoseSnapshot start = recordingStartPose;
+        long startMs = recordingStartTimeMs;
+        recordingStartPose = null;
+        recordingStartTimeMs = 0L;
+        if (start == null || finalFile == null) {
+            return;
+        }
+        try {
+            PoseSnapshot end = sensorFusion.snapshot();
+            JSONObject metadata = PanoMetadata.buildVideo(
+                    finalFile.getName(), start, end, startMs,
+                    System.currentTimeMillis(), settings);
+            MetadataStore.writeVideo(finalFile, metadata);
+        } catch (Exception e) {
+            Log.w(TAG, "Video metadata write failed", e);
+            notifyMessage("Видео сохранено, но метаданные не записаны: " + e.getMessage());
+        }
+    }
+
     private void cleanup(WorkerState state, boolean liveViewStarted) {
+        this.liveViewStarted = false;
         mainHandler.post(sensorFusion::stop);
         if (tourActive) {
             tourManager.stopTour();
@@ -423,9 +482,19 @@ public final class CameraSession {
             state.recorder = null;
             state.recordActive = false;
             recordingActive = false;
+            writeVideoMetadata(finalFile);
             notifyRecordingStopped(finalFile);
+            RemoteLink link = remoteLink;
+            if (link != null) {
+                link.onRecordingStopped(finalFile);
+            }
         }
         state.recordPending = false;
+        RemoteLink stoppingLink = remoteLink;
+        remoteLink = null;
+        if (stoppingLink != null) {
+            stoppingLink.stop();
+        }
         if (state.decoder != null) {
             state.decoder.release();
             state.decoder = null;

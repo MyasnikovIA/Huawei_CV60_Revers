@@ -16,6 +16,7 @@ import android.graphics.Typeface;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -71,6 +72,8 @@ public final class MainActivity extends Activity
             CameraResolution.LIVE_1920x960
     };
     private static final int REQUEST_LOCATION = 7101;
+    private static final int REQUEST_AUDIO = 7102;
+    private static final int REQUEST_NOTIFICATIONS = 7103;
     private static final String[] LIVE_LABELS = {
             "Поток 1280 x 640",
             "Поток 1920 x 960"
@@ -87,6 +90,7 @@ public final class MainActivity extends Activity
     private boolean permissionRequestInFlight;
 
     private CameraSession session;
+    private CameraRuntime runtime;
     private Surface previewSurface;
     private boolean surfaceReady;
     private boolean isStarted;
@@ -96,6 +100,8 @@ public final class MainActivity extends Activity
     private boolean liveViewActive;
     private boolean photoInFlight;
     private boolean locationPermissionRequested;
+    private boolean audioPermissionRequested;
+    private boolean notificationPermissionRequested;
     private int serverPort = -1;
     private int liveWidth;
     private int liveHeight;
@@ -124,6 +130,7 @@ public final class MainActivity extends Activity
         setImmersive();
 
         usbManager = (UsbManager) getSystemService(USB_SERVICE);
+        runtime = CameraRuntime.get(this);
         buildUi();
         registerUsbReceiver();
         refreshUsbDevice(false, false);
@@ -134,16 +141,25 @@ public final class MainActivity extends Activity
     protected void onStart() {
         super.onStart();
         isStarted = true;
+        runtime = CameraRuntime.get(this);
+        runtime.setListener(this);
+        runtime.attachPreview(previewSurface);
+        session = runtime.getSession();
         refreshUsbDevice(wantCamera, false);
         maybeStartCamera();
         requestLocationPermissionIfNeeded();
+        requestAudioPermissionIfNeeded();
+        requestNotificationPermissionIfNeeded();
         refreshUi();
     }
 
     @Override
     protected void onStop() {
         isStarted = false;
-        stopCameraSession();
+        if (runtime != null) {
+            runtime.setListener(null);
+            runtime.detachPreview();
+        }
         super.onStop();
     }
 
@@ -151,7 +167,10 @@ public final class MainActivity extends Activity
     protected void onDestroy() {
         destroyed = true;
         unregisterUsbReceiver();
-        stopCameraSession();
+        if (runtime != null) {
+            runtime.setListener(null);
+            runtime.detachPreview();
+        }
         super.onDestroy();
     }
 
@@ -159,6 +178,10 @@ public final class MainActivity extends Activity
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        runtime = CameraRuntime.get(this);
+        runtime.setListener(this);
+        runtime.attachPreview(previewSurface);
+        session = runtime.getSession();
         if (intent != null
                 && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
             wantCamera = true;
@@ -166,6 +189,8 @@ public final class MainActivity extends Activity
             permissionRequestInFlight = false;
             refreshUsbDevice(true, false);
         }
+        maybeStartCamera();
+        refreshUi();
     }
 
     private void setImmersive() {
@@ -445,40 +470,67 @@ public final class MainActivity extends Activity
     }
 
     private void maybeStartCamera() {
-        if (destroyed || !isStarted || !wantCamera || session != null || stopping
-                || !usbPermissionGranted || cameraDevice == null || !surfaceReady
-                || previewSurface == null || !previewSurface.isValid()) {
+        if (destroyed || !isStarted || !wantCamera || stopping) {
+            return;
+        }
+        if (runtime != null && runtime.isStopping()) {
+            return;
+        }
+        if (runtime != null && runtime.isSessionRunning()) {
+            session = runtime.getSession();
+            mediaDirectory = runtime.getMediaDirectory();
+            liveWidth = runtime.getLiveWidth();
+            liveHeight = runtime.getLiveHeight();
+            serverPort = runtime.getServerPort();
+            refreshUi();
+            return;
+        }
+        if (!usbPermissionGranted || cameraDevice == null) {
             return;
         }
         int selected = liveSpinner == null ? 0 : liveSpinner.getSelectedItemPosition();
         if (selected < 0 || selected >= LIVE_SETTINGS.length) {
             selected = 0;
         }
-        CameraSession newSession = new CameraSession(this, cameraDevice, previewSurface,
-                LIVE_SETTINGS[selected], this);
-        session = newSession;
-        mediaDirectory = newSession.getMediaDirectory();
+        boolean started = runtime.startSession(cameraDevice, LIVE_SETTINGS[selected],
+                previewSurface, this, true);
+        if (!started) {
+            return;
+        }
+        session = runtime.getSession();
+        mediaDirectory = runtime.getMediaDirectory();
         serverPort = -1;
-        liveWidth = newSession.getLiveWidth();
-        liveHeight = newSession.getLiveHeight();
+        liveWidth = runtime.getLiveWidth();
+        liveHeight = runtime.getLiveHeight();
         lastMessage = "Запуск камеры...";
         photoInFlight = false;
         refreshUi();
-        newSession.start();
     }
 
     private void stopCameraSession() {
-        if (session == null || stopping) {
+        if (stopping) {
+            return;
+        }
+        if (runtime == null) {
+            runtime = CameraRuntime.get(this);
+        }
+        if (runtime.getSession() == null && !runtime.isSessionRunning()
+                && !runtime.isStopping()) {
+            stopping = false;
+            session = null;
+            runtime.stop(true);
+            refreshUi();
             return;
         }
         stopping = true;
         lastMessage = "Остановка камеры...";
-        session.stop();
+        runtime.stop(true);
         refreshUi();
     }
 
     private void onStartStopClicked() {
-        if (session != null) {
+        CameraRuntime current = CameraRuntime.get(this);
+        if (current.isSessionRunning() || current.isStopping() || session != null) {
             wantCamera = false;
             stopCameraSession();
             return;
@@ -561,13 +613,49 @@ public final class MainActivity extends Activity
         }
     }
 
+    private void requestAudioPermissionIfNeeded() {
+        if (audioPermissionRequested) {
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            audioPermissionRequested = true;
+            requestPermissions(new String[]{
+                    Manifest.permission.RECORD_AUDIO
+            }, REQUEST_AUDIO);
+        }
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (notificationPermissionRequested || Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != PackageManager.PERMISSION_GRANTED) {
+            notificationPermissionRequested = true;
+            requestPermissions(new String[]{
+                    "android.permission.POST_NOTIFICATIONS"
+            }, REQUEST_NOTIFICATIONS);
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_LOCATION) {
-            if (session != null) {
-                session.refreshLocationPermissions();
+            CameraSession current = session;
+            if (current == null && runtime != null) {
+                current = runtime.getSession();
+            }
+            if (current != null) {
+                current.refreshLocationPermissions();
+            }
+        } else if (requestCode == REQUEST_AUDIO) {
+            if (runtime != null && runtime.isSessionRunning()) {
+                // Re-enter the foreground service so its type includes the
+                // microphone now that the permission is available.
+                runtime.startService();
             }
         }
     }
@@ -608,11 +696,14 @@ public final class MainActivity extends Activity
         if (statusText == null) {
             return;
         }
+        CameraSession activeSession = runtime != null ? runtime.getSession() : session;
+        boolean hasSession = activeSession != null;
+        boolean stoppingNow = stopping || (runtime != null && runtime.isStopping());
         if (startButton != null) {
-            if (stopping) {
+            if (stoppingNow) {
                 startButton.setText("ОСТАНОВКА...");
                 startButton.setEnabled(false);
-            } else if (session != null) {
+            } else if (hasSession) {
                 startButton.setText("СТОП");
                 startButton.setEnabled(true);
             } else {
@@ -621,24 +712,24 @@ public final class MainActivity extends Activity
             }
         }
         if (photoButton != null) {
-            photoButton.setEnabled(session != null && liveViewActive
-                    && !photoInFlight && !stopping);
+            photoButton.setEnabled(hasSession && liveViewActive
+                    && !photoInFlight && !stoppingNow);
         }
         if (recordButton != null) {
-            recordButton.setEnabled(session != null && liveViewActive && !stopping);
+            recordButton.setEnabled(hasSession && liveViewActive && !stoppingNow);
         }
         if (tourButton != null) {
-            tourButton.setEnabled(session != null && liveViewActive && !stopping);
+            tourButton.setEnabled(hasSession && liveViewActive && !stoppingNow);
         }
         if (liveSpinner != null) {
-            liveSpinner.setEnabled(session == null || stopping);
+            liveSpinner.setEnabled(!hasSession || stoppingNow);
         }
         String cameraState;
-        if (session == null) {
+        if (!hasSession && !stoppingNow) {
             cameraState = "остановлена";
         } else if (liveViewActive) {
             cameraState = "live-view " + liveWidth + " x " + liveHeight;
-        } else if (stopping) {
+        } else if (stoppingNow) {
             cameraState = "остановка...";
         } else {
             cameraState = "запуск...";
@@ -666,19 +757,26 @@ public final class MainActivity extends Activity
     public void surfaceCreated(SurfaceHolder holder) {
         previewSurface = holder.getSurface();
         surfaceReady = true;
+        if (runtime != null) {
+            runtime.attachPreview(previewSurface);
+        }
         maybeStartCamera();
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        previewSurface = holder.getSurface();
+        if (runtime != null) {
+            runtime.attachPreview(previewSurface);
+        }
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
         previewSurface = null;
-        if (session != null) {
-            stopCameraSession();
+        if (runtime != null) {
+            runtime.detachPreview();
         }
     }
 
@@ -725,6 +823,9 @@ public final class MainActivity extends Activity
             return;
         }
         liveViewActive = true;
+        if (runtime != null) {
+            session = runtime.getSession();
+        }
         liveWidth = width;
         liveHeight = height;
         serverPort = port;
@@ -796,7 +897,7 @@ public final class MainActivity extends Activity
             lastMessage = "Камера остановлена";
         }
         refreshUi();
-        if (isStarted && wantCamera && surfaceReady && usbPermissionGranted
+        if (isStarted && wantCamera && usbPermissionGranted
                 && cameraDevice != null) {
             maybeStartCamera();
         }
