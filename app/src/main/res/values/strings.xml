@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">CV60 Java Camera</string>
+    <string name="diag_adbd_not_listening">ADB daemon не слушает 127.0.0.1:%1$d. Включите отладку по сети (adb tcpip 5555).</string>
 </resources>

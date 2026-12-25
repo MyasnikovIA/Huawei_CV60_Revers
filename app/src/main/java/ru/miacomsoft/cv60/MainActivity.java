@@ -40,6 +40,8 @@ import java.io.File;
 import ru.miacomsoft.cv60.camera.CameraListener;
 import ru.miacomsoft.cv60.camera.CameraResolution;
 import ru.miacomsoft.cv60.camera.CameraSession;
+import ru.miacomsoft.cv60.scrcpy.AgentPreferences;
+import ru.miacomsoft.cv60.scrcpy.AgentService;
 import ru.miacomsoft.cv60.ui.AspectRatioSurfaceView;
 import ru.miacomsoft.cv60.usb.UsbCameraTransport;
 import ru.miacomsoft.cv60.util.NetworkUtils;
@@ -156,6 +158,7 @@ public final class MainActivity extends Activity
         requestNotificationPermissionIfNeeded();
         requestActivityRecognitionPermissionIfNeeded();
         requestStoragePermissionIfNeeded();
+        ensureScrcpyAgent();
         refreshUi();
     }
 
@@ -677,6 +680,40 @@ public final class MainActivity extends Activity
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     Manifest.permission.READ_EXTERNAL_STORAGE
             }, REQUEST_STORAGE);
+        }
+    }
+
+    private void ensureScrcpyAgent() {
+        AppSettings settings = AppSettings.load(this);
+        if (!settings.networkControl) {
+            return;
+        }
+        String relayHost = settings.scrcpyRelayHost == null
+                ? "" : settings.scrcpyRelayHost.trim();
+        if (relayHost.isEmpty()) {
+            relayHost = settings.videoHost == null ? "" : settings.videoHost.trim();
+        }
+        if (relayHost.isEmpty()) {
+            return;
+        }
+        AgentPreferences prefs = AgentPreferences.of(this);
+        prefs.setRelayHost(relayHost);
+        prefs.setRelayPort(settings.scrcpyRelayPort);
+        prefs.setDeviceName(settings.deviceName);
+        prefs.setDevicePassword(settings.devicePassword);
+        prefs.setLocalAdbdPort(settings.scrcpyLocalAdbdPort);
+        prefs.setAutoApprove(settings.scrcpyAutoApprove);
+        prefs.setAutoConnect(true);
+        prefs.setAutostart(true);
+        if (!prefs.isConfigured() || AgentService.isRunning()) {
+            return;
+        }
+        Intent service = new Intent(this, AgentService.class)
+                .setAction(AgentService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) {
+            startForegroundService(service);
+        } else {
+            startService(service);
         }
     }
 

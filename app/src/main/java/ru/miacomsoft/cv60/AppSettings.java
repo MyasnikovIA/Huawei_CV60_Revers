@@ -37,6 +37,10 @@ public final class AppSettings {
     public static final String KEY_DEVICE_PASSWORD = "device_password";
     public static final String KEY_DEVICE_TOKEN = "device_token";
     public static final String KEY_NETWORK_CONTROL = "network_control";
+    public static final String KEY_SCRCPY_RELAY_HOST = "scrcpy_relay_host";
+    public static final String KEY_SCRCPY_RELAY_PORT = "scrcpy_relay_port";
+    public static final String KEY_SCRCPY_LOCAL_ADBD_PORT = "scrcpy_local_adbd_port";
+    public static final String KEY_SCRCPY_AUTO_APPROVE = "scrcpy_auto_approve";
     public static final String KEY_STORAGE_MODE = "storage_mode";
     public static final String KEY_STORAGE_PATH = "storage_path";
     public static final String KEY_STORAGE_URI = "storage_uri";
@@ -67,6 +71,10 @@ public final class AppSettings {
     public final String storageMode;
     public final String storagePath;
     public final String storageUri;
+    public final String scrcpyRelayHost;
+    public final int scrcpyRelayPort;
+    public final int scrcpyLocalAdbdPort;
+    public final boolean scrcpyAutoApprove;
 
     private AppSettings(boolean hideWatermark, boolean audioEnabled,
                         float stepLengthMeters, String deviceName, boolean autostart,
@@ -75,7 +83,9 @@ public final class AppSettings {
                         int telemetryPort, String commandBaseUrl,
                         float panoramaYawOffsetDeg, String devicePassword,
                         String deviceToken, boolean networkControl,
-                        String storageMode, String storagePath, String storageUri) {
+                        String storageMode, String storagePath, String storageUri,
+                        String scrcpyRelayHost, int scrcpyRelayPort,
+                        int scrcpyLocalAdbdPort, boolean scrcpyAutoApprove) {
         this.hideWatermark = hideWatermark;
         this.audioEnabled = audioEnabled;
         this.stepLengthMeters = stepLengthMeters;
@@ -87,7 +97,12 @@ public final class AppSettings {
         this.videoPort = videoPort;
         this.telemetryHost = telemetryHost;
         this.telemetryPort = telemetryPort;
-        this.commandBaseUrl = commandBaseUrl;
+        String effectiveCommandUrl = commandBaseUrl == null ? "" : commandBaseUrl.trim();
+        if (effectiveCommandUrl.isEmpty() && remoteClientEnabled
+                && videoHost != null && !videoHost.trim().isEmpty()) {
+            effectiveCommandUrl = "http://" + videoHost.trim() + ":8000";
+        }
+        this.commandBaseUrl = effectiveCommandUrl;
         this.panoramaYawOffsetDeg = panoramaYawOffsetDeg;
         this.devicePassword = devicePassword;
         this.deviceToken = deviceToken;
@@ -95,6 +110,10 @@ public final class AppSettings {
         this.storageMode = storageMode;
         this.storagePath = storagePath;
         this.storageUri = storageUri;
+        this.scrcpyRelayHost = scrcpyRelayHost;
+        this.scrcpyRelayPort = scrcpyRelayPort;
+        this.scrcpyLocalAdbdPort = scrcpyLocalAdbdPort;
+        this.scrcpyAutoApprove = scrcpyAutoApprove;
     }
 
     public static AppSettings load(Context context) {
@@ -129,7 +148,12 @@ public final class AppSettings {
                     prefs.getBoolean(KEY_NETWORK_CONTROL, false),
                     prefs.getString(KEY_STORAGE_MODE, STORAGE_DIRECT),
                     prefs.getString(KEY_STORAGE_PATH, defaultStorageDirectory().getAbsolutePath()),
-                    prefs.getString(KEY_STORAGE_URI, ""));
+                    prefs.getString(KEY_STORAGE_URI, ""),
+                    prefs.getString(KEY_SCRCPY_RELAY_HOST,
+                            prefs.getString(KEY_VIDEO_HOST, "")),
+                    prefs.getInt(KEY_SCRCPY_RELAY_PORT, 7000),
+                    prefs.getInt(KEY_SCRCPY_LOCAL_ADBD_PORT, 5555),
+                    prefs.getBoolean(KEY_SCRCPY_AUTO_APPROVE, true));
         }
     }
 

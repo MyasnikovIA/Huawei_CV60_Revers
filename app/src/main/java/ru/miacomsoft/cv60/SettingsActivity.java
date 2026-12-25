@@ -1,6 +1,7 @@
 package ru.miacomsoft.cv60;
 
 import android.Manifest;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -20,6 +21,12 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+
+import ru.miacomsoft.cv60.scrcpy.AgentPreferences;
+import ru.miacomsoft.cv60.scrcpy.AgentService;
 
 /**
  * Simple programmatic settings screen.  Settings are read by the camera
@@ -32,6 +39,11 @@ public final class SettingsActivity extends android.app.Activity {
     private CheckBox localServerCheck;
     private CheckBox remoteClientCheck;
     private CheckBox networkControlCheck;
+    private CheckBox scrcpyAutoApproveCheck;
+    private EditText scrcpyRelayHostEdit;
+    private EditText scrcpyRelayPortEdit;
+    private EditText scrcpyLocalAdbdEdit;
+    private TextView scrcpyStatusView;
     private EditText deviceNameEdit;
     private EditText devicePasswordEdit;
     private EditText stepLengthEdit;
@@ -120,7 +132,29 @@ public final class SettingsActivity extends android.app.Activity {
         addHint(content,
                 "Для удалённого управления через ADB/scrcpy включите «Отладка по Wi‑Fi» "
                         + "(или USB-отладку) в системных настройках. Пароль устройства "
-                        + "используется при подключении клиента к камере через сервер.");
+                + "используется при подключении клиента к камере через сервер.");
+
+        addTitle(content, "Scrcpy (удалённое управление)");
+        scrcpyRelayHostEdit = addEdit(content, "Scrcpy relay: адрес сервера",
+                settings.scrcpyRelayHost, InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_URI);
+        scrcpyRelayPortEdit = addEdit(content, "Scrcpy relay: порт",
+                String.valueOf(settings.scrcpyRelayPort), InputType.TYPE_CLASS_NUMBER);
+        scrcpyLocalAdbdEdit = addEdit(content, "Локальный порт adbd (обычно 5555)",
+                String.valueOf(settings.scrcpyLocalAdbdPort), InputType.TYPE_CLASS_NUMBER);
+        scrcpyAutoApproveCheck = addCheck(content,
+                "Автоматически разрешать подключения (пароль проверяет relay)",
+                settings.scrcpyAutoApprove);
+        Button enableTcp = addButton(content, "Включить ADB по сети (root)");
+        enableTcp.setOnClickListener(v -> showEnableAdbDialog());
+        Button battery = addButton(content, "Отключить оптимизацию батареи для агента");
+        battery.setOnClickListener(v -> requestIgnoreBatteryOptimization());
+        scrcpyStatusView = addText(content, "Scrcpy-агент: не запущен");
+        addHint(content,
+                "Сервер Huawei360 запускает relay на порту 7000. Для scrcpy демон adbd "
+                        + "должен слушать TCP-порт (обычно 5555). Кнопка выше пытается "
+                        + "включить его через root; без root откроются системные настройки "
+                        + "отладки. Пароль и имя устройства берутся из настроек камеры.");
 
         addTitle(content, "Внешний сервер");
         videoHostEdit = addEdit(content, "Видео/звук: адрес сервера",
@@ -153,9 +187,15 @@ public final class SettingsActivity extends android.app.Activity {
         populate(settings);
         networkControlCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (isChecked) {
-                openRemoteControlSettings();
+                showEnableAdbDialog();
             }
         });
+        AgentService.setStatusListener((status, detail) -> runOnUiThread(() -> {
+            if (scrcpyStatusView != null) {
+                scrcpyStatusView.setText("Scrcpy-агент: " + status
+                        + (detail == null || detail.isEmpty() ? "" : " — " + detail));
+            }
+        }));
     }
 
     private void populate(AppSettings settings) {
@@ -168,6 +208,9 @@ public final class SettingsActivity extends android.app.Activity {
         telemetryPortEdit.setText(String.valueOf(settings.telemetryPort));
         commandUrlEdit.setText(settings.commandBaseUrl);
         yawOffsetEdit.setText(String.format(Locale.US, "%.2f", settings.panoramaYawOffsetDeg));
+        scrcpyRelayHostEdit.setText(settings.scrcpyRelayHost);
+        scrcpyRelayPortEdit.setText(String.valueOf(settings.scrcpyRelayPort));
+        scrcpyLocalAdbdEdit.setText(String.valueOf(settings.scrcpyLocalAdbdPort));
         updateStorageTarget();
     }
 
@@ -223,6 +266,24 @@ public final class SettingsActivity extends android.app.Activity {
             return;
         }
         boolean remote = remoteClientCheck.isChecked();
+        boolean networkControl = networkControlCheck.isChecked();
+        String relayHost = scrcpyRelayHostEdit.getText().toString().trim();
+        if (networkControl && relayHost.isEmpty()) {
+            relayHost = videoHost;
+        }
+        if (networkControl && relayHost.isEmpty()) {
+            toast("Для удалённого управления укажите Scrcpy relay: адрес сервера");
+            return;
+        }
+        int relayPort = parsePort(scrcpyRelayPortEdit, "Порт Scrcpy relay");
+        if (relayPort < 0) {
+            return;
+        }
+        int localAdbdPort = parsePort(scrcpyLocalAdbdEdit, "Локальный порт adbd");
+        if (localAdbdPort < 0) {
+            return;
+        }
+        boolean autoApprove = scrcpyAutoApproveCheck.isChecked();
         if (remote && (videoHost.isEmpty() || telemetryHost.isEmpty())) {
             toast("Для клиента сервера укажите адреса видео/звука и телеметрии");
             return;
@@ -250,12 +311,37 @@ public final class SettingsActivity extends android.app.Activity {
         editor.putString(AppSettings.KEY_COMMAND_URL, commandUrl);
         editor.putString(AppSettings.KEY_DEVICE_PASSWORD, password);
         editor.putBoolean(AppSettings.KEY_NETWORK_CONTROL, networkControlCheck.isChecked());
+        editor.putString(AppSettings.KEY_SCRCPY_RELAY_HOST, relayHost);
+        editor.putInt(AppSettings.KEY_SCRCPY_RELAY_PORT, relayPort);
+        editor.putInt(AppSettings.KEY_SCRCPY_LOCAL_ADBD_PORT, localAdbdPort);
+        editor.putBoolean(AppSettings.KEY_SCRCPY_AUTO_APPROVE, autoApprove);
         editor.putString(AppSettings.KEY_STORAGE_MODE,
                 pendingStorageMode == null ? AppSettings.STORAGE_DIRECT : pendingStorageMode);
         editor.putString(AppSettings.KEY_STORAGE_PATH, pendingStoragePath);
         editor.putString(AppSettings.KEY_STORAGE_URI,
                 pendingStorageUri == null ? "" : pendingStorageUri);
         editor.apply();
+        AgentPreferences agent = AgentPreferences.of(this);
+        agent.setRelayHost(relayHost);
+        agent.setRelayPort(relayPort);
+        agent.setDeviceName(deviceName);
+        agent.setDevicePassword(password);
+        agent.setLocalAdbdPort(localAdbdPort);
+        agent.setAutoApprove(autoApprove);
+        agent.setAutoConnect(networkControl);
+        agent.setAutostart(networkControl);
+        Intent stopIntent = new Intent(this, AgentService.class)
+                .setAction(AgentService.ACTION_STOP);
+        startService(stopIntent);
+        if (networkControl) {
+            Intent agentIntent = new Intent(this, AgentService.class)
+                    .setAction(AgentService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(agentIntent);
+            } else {
+                startService(agentIntent);
+            }
+        }
         // Settings are read when a CameraSession is created.  Stop the current
         // foreground session so the returning MainActivity creates a fresh one
         // with the new values (including the external server and tour settings).
@@ -348,6 +434,91 @@ public final class SettingsActivity extends android.app.Activity {
             }
         }
         toast("Включите отладку по Wi‑Fi (или USB) для удалённого управления");
+    }
+
+    private void showEnableAdbDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("ADB по сети")
+                .setMessage("Для scrcpy демон adbd должен слушать TCP-порт (обычно 5555). "
+                        + "Попробовать включить режим через root? Если root нет, откроются "
+                        + "системные настройки отладки.")
+                .setPositiveButton("Включить (root)", (d, w) -> tryEnableAdbTcp())
+                .setNeutralButton("Настройки отладки", (d, w) -> openRemoteControlSettings())
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void tryEnableAdbTcp() {
+        String portText = scrcpyLocalAdbdEdit == null ? "5555"
+                : scrcpyLocalAdbdEdit.getText().toString().trim();
+        int port;
+        try {
+            port = Integer.parseInt(portText);
+            if (port < 1 || port > 65535) {
+                port = 5555;
+            }
+        } catch (NumberFormatException e) {
+            port = 5555;
+        }
+        final int adbdPort = port;
+        new Thread(() -> {
+            boolean rooted = false;
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
+                rooted = p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0;
+            } catch (Exception ignored) {
+            }
+            if (!rooted) {
+                runOnUiThread(() -> {
+                    toast("Root недоступен — включите отладку по Wi‑Fi в системных настройках");
+                    openRemoteControlSettings();
+                });
+                return;
+            }
+            try {
+                String command = "setprop service.adb.tcp.port " + adbdPort
+                        + "; setprop persist.adb.tcp.port " + adbdPort
+                        + "; stop adbd; start adbd";
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", command});
+                p.waitFor(10, TimeUnit.SECONDS);
+                Thread.sleep(2000);
+                boolean listening = false;
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress("127.0.0.1", adbdPort), 3000);
+                    listening = true;
+                } catch (Exception ignored) {
+                }
+                final boolean open = listening;
+                runOnUiThread(() -> {
+                    if (scrcpyLocalAdbdEdit != null) {
+                        scrcpyLocalAdbdEdit.setText(String.valueOf(adbdPort));
+                    }
+                    toast(open ? "ADB TCP включён на порту " + adbdPort
+                            : "ADB TCP не открылся; проверьте настройки отладки");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Ошибка включения ADB: " + e.getMessage()));
+            }
+        }, "agent-enable-adb").start();
+    }
+
+    private void requestIgnoreBatteryOptimization() {
+        if (Build.VERSION.SDK_INT < 23) {
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            toast("Откройте настройки батареи вручную для приложения");
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        AgentService.setStatusListener(null);
+        super.onDestroy();
     }
 
     @Override
