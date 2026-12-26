@@ -115,6 +115,8 @@ public final class SettingsActivity extends android.app.Activity {
         addHint(content,
                 "0° означает, что центр панорамы совпадает с направлением телефона "
                         + "в момент съёмки. Меняется только при необходимости калибровки.");
+        addHint(content,
+                "Пустой пароль устройства отключает проверку пароля для клиента и Scrcpy.");
 
         addTitle(content, "Автозапуск и режимы");
         autostartCheck = addCheck(content,
@@ -261,10 +263,6 @@ public final class SettingsActivity extends android.app.Activity {
         String telemetryHost = telemetryHostEdit.getText().toString().trim();
         String commandUrl = commandUrlEdit.getText().toString().trim();
         String password = devicePasswordEdit.getText().toString();
-        if (password.trim().isEmpty()) {
-            toast("Пароль устройства не может быть пустым");
-            return;
-        }
         boolean remote = remoteClientCheck.isChecked();
         boolean networkControl = networkControlCheck.isChecked();
         String relayHost = scrcpyRelayHostEdit.getText().toString().trim();
@@ -310,6 +308,7 @@ public final class SettingsActivity extends android.app.Activity {
         editor.putInt(AppSettings.KEY_TELEMETRY_PORT, telemetryPort);
         editor.putString(AppSettings.KEY_COMMAND_URL, commandUrl);
         editor.putString(AppSettings.KEY_DEVICE_PASSWORD, password);
+        editor.putBoolean(AppSettings.KEY_DEVICE_PASSWORD_SET, true);
         editor.putBoolean(AppSettings.KEY_NETWORK_CONTROL, networkControlCheck.isChecked());
         editor.putString(AppSettings.KEY_SCRCPY_RELAY_HOST, relayHost);
         editor.putInt(AppSettings.KEY_SCRCPY_RELAY_PORT, relayPort);

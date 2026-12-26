@@ -35,6 +35,7 @@ public final class AppSettings {
     public static final String KEY_COMMAND_URL = "command_url";
     public static final String KEY_YAW_OFFSET = "panorama_yaw_offset";
     public static final String KEY_DEVICE_PASSWORD = "device_password";
+    public static final String KEY_DEVICE_PASSWORD_SET = "device_password_set";
     public static final String KEY_DEVICE_TOKEN = "device_token";
     public static final String KEY_NETWORK_CONTROL = "network_control";
     public static final String KEY_SCRCPY_RELAY_HOST = "scrcpy_relay_host";
@@ -125,9 +126,15 @@ public final class AppSettings {
                 prefs.edit().putString(KEY_DEVICE_TOKEN, token).apply();
             }
             String password = prefs.getString(KEY_DEVICE_PASSWORD, "");
-            if (password.isEmpty()) {
-                password = generatePassword();
-                prefs.edit().putString(KEY_DEVICE_PASSWORD, password).apply();
+            boolean passwordSet = prefs.getBoolean(KEY_DEVICE_PASSWORD_SET, false);
+            if (!passwordSet) {
+                if (password.isEmpty()) {
+                    password = generatePassword();
+                }
+                prefs.edit()
+                        .putString(KEY_DEVICE_PASSWORD, password)
+                        .putBoolean(KEY_DEVICE_PASSWORD_SET, true)
+                        .apply();
             }
             return new AppSettings(
                     prefs.getBoolean(KEY_HIDE_WATERMARK, true),

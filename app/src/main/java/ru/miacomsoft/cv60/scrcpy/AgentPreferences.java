@@ -167,7 +167,6 @@ public final class AgentPreferences {
         return !getRelayHost().isEmpty()
                 && getRelayPort() > 0
                 && !getDeviceName().isEmpty()
-                && !getDevicePassword().isEmpty()
                 && getLocalAdbdPort() > 0;
     }
 
@@ -175,7 +174,6 @@ public final class AgentPreferences {
         if (host == null || host.trim().isEmpty()) return "Укажите адрес relay-сервера.";
         if (port < 1 || port > 65535) return "Порт relay должен быть в диапазоне 1..65535.";
         if (name == null || name.trim().isEmpty()) return "Укажите имя устройства.";
-        if (pass == null || pass.isEmpty()) return "Укажите пароль устройства.";
         if (localPort < 1 || localPort > 65535) return "Локальный порт adbd должен быть в диапазоне 1..65535.";
         return null;
     }

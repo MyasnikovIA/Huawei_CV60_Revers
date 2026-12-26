@@ -51,19 +51,30 @@ public final class MediaRepository {
     }
 
     public File newPhotoFile() {
+        ensureDirectory();
         return new File(mediaDirectory, "CV60_" + timestamp() + ".jpg");
     }
 
     public File newVideoFile() {
+        ensureDirectory();
         return new File(mediaDirectory, "CV60_" + timestamp() + ".mp4");
     }
 
     public File newRawVideoFile() {
+        ensureDirectory();
         return new File(mediaDirectory, "CV60_" + timestamp() + ".h264");
     }
 
     public File newTempFile(String suffix) {
+        ensureDirectory();
         return new File(mediaDirectory, ".tmp_" + timestamp() + suffix);
+    }
+
+    private void ensureDirectory() {
+        if (!mediaDirectory.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            mediaDirectory.mkdirs();
+        }
     }
 
     private static String timestamp() {
