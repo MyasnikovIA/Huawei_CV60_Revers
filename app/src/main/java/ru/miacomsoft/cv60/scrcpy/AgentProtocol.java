@@ -26,6 +26,7 @@ public final class AgentProtocol {
     public static final String T_REGISTER_ANDROID  = "register_android";   // {name, pass, role:"android"}
     public static final String T_CONN_REQUEST_ACK  = "conn_request_ack";   // {session, allow:bool}
     public static final String T_OPEN_CHANNEL      = "open_channel";       // {session, channel, side:"android"}
+    public static final String T_HEARTBEAT          = "heartbeat";
 
     // ---------------- сервер → Android ----------------
     public static final String T_REGISTER_OK       = "register_ok";
@@ -75,6 +76,16 @@ public final class AgentProtocol {
             o.put("side", "android");
         } catch (JSONException e) {
             throw new RuntimeException("openChannel: " + e.getMessage(), e);
+        }
+        return o;
+    }
+
+    public static JSONObject heartbeat() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", T_HEARTBEAT);
+        } catch (JSONException e) {
+            throw new RuntimeException("heartbeat: " + e.getMessage(), e);
         }
         return o;
     }

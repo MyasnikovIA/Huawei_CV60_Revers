@@ -84,6 +84,21 @@ public final class MainActivity extends Activity
     };
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable permissionRetry = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || !isStarted || !wantCamera || usbPermissionGranted
+                    || cameraDevice == null) {
+                return;
+            }
+            // Системный диалог мог быть потерян при одновременном старте
+            // Activity из BOOT_COMPLETED и USB_DEVICE_ATTACHED. Повторяем
+            // запрос; UsbPermissionService подтвердит его автоматически.
+            permissionRequestInFlight = false;
+            autoPermissionRequested = false;
+            refreshUsbDevice(true, true);
+        }
+    };
 
     private UsbManager usbManager;
     private UsbDevice cameraDevice;
@@ -175,6 +190,7 @@ public final class MainActivity extends Activity
     @Override
     protected void onDestroy() {
         destroyed = true;
+        mainHandler.removeCallbacks(permissionRetry);
         unregisterUsbReceiver();
         if (runtime != null) {
             runtime.setListener(null);
@@ -381,6 +397,7 @@ public final class MainActivity extends Activity
         }
         String action = intent.getAction();
         if (ACTION_USB_PERMISSION.equals(action)) {
+            mainHandler.removeCallbacks(permissionRetry);
             permissionRequestInFlight = false;
             boolean grantedExtra = intent.getBooleanExtra(
                     UsbManager.EXTRA_PERMISSION_GRANTED, false)
@@ -406,12 +423,14 @@ public final class MainActivity extends Activity
             }
             refreshUi();
         } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+            mainHandler.removeCallbacks(permissionRetry);
             autoPermissionRequested = false;
             permissionRequestInFlight = false;
             wantCamera = true;
             refreshUsbDevice(true, false);
             maybeStartCamera();
         } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+            mainHandler.removeCallbacks(permissionRetry);
             permissionRequestInFlight = false;
             cameraDevice = null;
             usbPermissionGranted = false;
@@ -441,6 +460,7 @@ public final class MainActivity extends Activity
         if (usbManager.hasPermission(device)) {
             usbPermissionGranted = true;
             permissionRequestInFlight = false;
+            mainHandler.removeCallbacks(permissionRetry);
             if (lastMessage == null || lastMessage.isEmpty()) {
                 lastMessage = "USB-камера подключена";
             }
@@ -471,8 +491,11 @@ public final class MainActivity extends Activity
         refreshUi();
         try {
             usbManager.requestPermission(device, pendingIntent);
+            mainHandler.removeCallbacks(permissionRetry);
+            mainHandler.postDelayed(permissionRetry, 5000L);
         } catch (RuntimeException e) {
             permissionRequestInFlight = false;
+            mainHandler.removeCallbacks(permissionRetry);
             lastMessage = "Не удалось запросить USB-разрешение";
             refreshUi();
         }

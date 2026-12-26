@@ -19,8 +19,10 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -661,6 +663,62 @@ public final class RemoteLink implements AacAudioCapture.Sink {
             result.put("file", name);
             result.put("kind", kind);
             result.put("uploaded", true);
+            return result;
+        }
+        if (normalized.equals("delete_file") || normalized.equals("delete_files")
+                || normalized.equals("delete_media")) {
+            JSONArray requested = params.optJSONArray("files");
+            if (requested == null) {
+                requested = new JSONArray();
+                String single = params.optString("file", "");
+                if (!single.isEmpty()) {
+                    requested.put(single);
+                }
+            }
+            if (requested.length() == 0) {
+                throw new IOException("Не указаны файлы для удаления");
+            }
+            JSONArray deleted = new JSONArray();
+            JSONArray failed = new JSONArray();
+            Set<String> removed = new HashSet<>();
+            for (int i = 0; i < requested.length(); i++) {
+                String name = requested.optString(i, "").trim();
+                if (name.isEmpty() || name.contains("/") || name.contains("\\")
+                        || name.contains("..")) {
+                    failed.put(name);
+                    continue;
+                }
+                if (removed.contains(name)) {
+                    deleted.put(name);
+                    continue;
+                }
+                File file = new File(mediaDirectory, name);
+                if (!file.isFile() || !file.delete()) {
+                    failed.put(name);
+                    continue;
+                }
+                deleted.put(name);
+                removed.add(name);
+                String lower = name.toLowerCase(Locale.US);
+                boolean media = lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                        || lower.endsWith(".mp4") || lower.endsWith(".h264");
+                if (media) {
+                    int dot = name.lastIndexOf('.');
+                    String stem = dot > 0 ? name.substring(0, dot) : name;
+                    for (String ext : new String[]{".json", ".xmp"}) {
+                        String sidecar = stem + ext;
+                        File meta = new File(mediaDirectory, sidecar);
+                        if (meta.isFile() && meta.delete()) {
+                            removed.add(sidecar);
+                            deleted.put(sidecar);
+                        }
+                    }
+                }
+            }
+            JSONObject result = new JSONObject();
+            result.put("deleted", deleted);
+            result.put("failed", failed);
+            result.put("files", deleted);
             return result;
         }
         throw new IOException("Неизвестная команда: " + type);

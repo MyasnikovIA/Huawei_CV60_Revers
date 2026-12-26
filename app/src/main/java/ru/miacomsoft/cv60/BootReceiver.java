@@ -11,12 +11,28 @@ import android.os.Build;
 public final class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
+                && !"android.intent.action.QUICKBOOT_POWERON".equals(action)
+                && !"com.htc.intent.action.QUICKBOOT_POWERON".equals(action)) {
             return;
         }
         AppSettings settings = AppSettings.load(context);
         if (!settings.autostart) {
             return;
+        }
+        // Запускаем Activity, чтобы приложение было на переднем плане:
+        // Android 13 разрешает доступ к USB/камере и системный запрос
+        // подтверждения; UsbPermissionService автоматически нажимает OK.
+        try {
+            Intent launch = new Intent(context, MainActivity.class);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            context.startActivity(launch);
+        } catch (RuntimeException ignored) {
         }
         Intent service = new Intent(context, CameraService.class)
                 .setAction(CameraService.ACTION_ENSURE);

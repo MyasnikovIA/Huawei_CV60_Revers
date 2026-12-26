@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">CV60 Java Camera</string>
     <string name="diag_adbd_not_listening">ADB daemon не слушает 127.0.0.1:%1$d. Включите отладку по сети (adb tcpip 5555).</string>
+    <string name="accessibility_desc">Автоматически подтверждает системный запрос доступа к USB-камере HA CAM для CV60 Java Camera, в том числе после перезагрузки.</string>
 </resources>

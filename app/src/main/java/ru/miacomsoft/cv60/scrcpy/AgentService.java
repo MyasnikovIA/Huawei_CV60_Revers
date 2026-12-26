@@ -375,6 +375,7 @@ public class AgentService extends Service {
                 notifyStatus(Status.CONNECTED,
                         prefs.getRelayHost() + ":" + prefs.getRelayPort());
                 Log.i(TAG, "registered as '" + prefs.getDeviceName() + "'");
+                startHeartbeat(s);
                 break;
             }
             if (AgentProtocol.T_REGISTER_ERR.equals(t)) {
@@ -829,6 +830,27 @@ public class AgentService extends Service {
                 return false;
             }
         }
+    }
+
+    private void startHeartbeat(Socket socket) {
+        Thread heartbeat = new Thread(() -> {
+            while (running && controlSocket == socket) {
+                try {
+                    Thread.sleep(5000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (!running || controlSocket != socket) {
+                    return;
+                }
+                if (!sendControl(AgentProtocol.heartbeat())) {
+                    return;
+                }
+            }
+        }, "agent-heartbeat");
+        heartbeat.setDaemon(true);
+        heartbeat.start();
     }
 
     // ------------------------------------------------------------------

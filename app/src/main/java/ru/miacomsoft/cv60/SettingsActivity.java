@@ -39,6 +39,7 @@ public final class SettingsActivity extends android.app.Activity {
     private CheckBox localServerCheck;
     private CheckBox remoteClientCheck;
     private CheckBox networkControlCheck;
+    private Button usbAutoApproveButton;
     private CheckBox scrcpyAutoApproveCheck;
     private EditText scrcpyRelayHostEdit;
     private EditText scrcpyRelayPortEdit;
@@ -135,6 +136,16 @@ public final class SettingsActivity extends android.app.Activity {
                 "Для удалённого управления через ADB/scrcpy включите «Отладка по Wi‑Fi» "
                         + "(или USB-отладку) в системных настройках. Пароль устройства "
                 + "используется при подключении клиента к камере через сервер.");
+
+        addTitle(content, "Автоподтверждение USB-камеры");
+        usbAutoApproveButton = addButton(content,
+                "Включить авто-подтверждение USB (accessibility)");
+        usbAutoApproveButton.setOnClickListener(v -> openUsbAccessibilitySettings());
+        addHint(content,
+                "Android заново спрашивает доступ к HA CAM после перезагрузки. "
+                        + "Включите службу «CV60 Java Camera» в специальных возможностях "
+                        + "один раз — дальше она сама нажимает OK в системном "
+                        + "подтверждении USB, в том числе в удалённой установке.");
 
         addTitle(content, "Scrcpy (удалённое управление)");
         scrcpyRelayHostEdit = addEdit(content, "Scrcpy relay: адрес сервера",
@@ -512,6 +523,49 @@ public final class SettingsActivity extends android.app.Activity {
         } catch (RuntimeException e) {
             toast("Откройте настройки батареи вручную для приложения");
         }
+    }
+
+    private boolean isUsbAutoApproveEnabled() {
+        String expected = getPackageName() + "/" + UsbPermissionService.class.getName();
+        String enabled = Settings.Secure.getString(getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (enabled == null || enabled.isEmpty()) {
+            return false;
+        }
+        for (String item : enabled.split(":")) {
+            if (item.equalsIgnoreCase(expected)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void updateUsbAutoApproveButton() {
+        if (usbAutoApproveButton == null) {
+            return;
+        }
+        usbAutoApproveButton.setText(isUsbAutoApproveEnabled()
+                ? "Авто-подтверждение USB включено"
+                : "Включить авто-подтверждение USB (accessibility)");
+    }
+
+    private void openUsbAccessibilitySettings() {
+        if (isUsbAutoApproveEnabled()) {
+            toast("Служба авто-подтверждения USB уже включена");
+            return;
+        }
+        toast("Найдите «CV60 Java Camera» в списке и включите службу");
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (RuntimeException e) {
+            toast("Откройте «Специальные возможности» в настройках вручную");
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateUsbAutoApproveButton();
     }
 
     @Override
